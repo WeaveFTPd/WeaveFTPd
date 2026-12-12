@@ -64,7 +64,7 @@ repository's `GITHUB_TOKEN`; no Docker Hub password or extra PAT is needed.
 |-----|--------|
 | `latest`, `main` | Latest successful `main` build |
 | `dev` | Latest successful `dev` build |
-| `v1.3.0`, `1.3.0`, `1.3` | Example `v1.3.0` release tag |
+| `v1.10.0`, `1.10.0`, `1.10` | Example `v1.10.0` release tag |
 | `sha-<full-commit>` | Specific source commit |
 
 Both daemon roles should use the same image version. Use the tags in
