@@ -182,14 +182,10 @@ cd WeaveFTPd
           </div>
 
           <div class="code-window" id="docker-code" role="tabpanel" aria-labelledby="docker-tab" data-deploy-panel="docker" hidden>
-            <div class="code-toolbar"><span>Docker / master + sitebot</span><button class="icon-button copy-button" type="button" data-copy-target="docker-snippet" aria-label="Copy Docker commands" title="Copy commands"><i data-lucide="copy" aria-hidden="true"></i></button></div>
+            <div class="code-toolbar"><span>Docker / guided install</span><button class="icon-button copy-button" type="button" data-copy-target="docker-snippet" aria-label="Copy Docker commands" title="Copy commands"><i data-lucide="copy" aria-hidden="true"></i></button></div>
             <pre><code id="docker-snippet">git clone https://github.com/WeaveFTPd/WeaveFTPd.git
-cd WeaveFTPd/docker/deploy
-./init.sh master
-docker build --target daemon -t weaveftpd:latest ../..
-docker build --target sitebot -t weaveftpd-sitebot:latest ../..
-docker compose --env-file master.env \
-  -f master-sitebot.compose.yml up -d master sitebot</code></pre>
+cd WeaveFTPd
+bash docker/setup.sh</code></pre>
           </div>
 
           <div class="code-window" id="windows-code" role="tabpanel" aria-labelledby="windows-tab" data-deploy-panel="windows" hidden>
@@ -330,8 +326,9 @@ cd WeaveFTPd
               <div class="guide-columns">
                 <div class="guide-subsection">
                   <h4>Docker on Linux</h4>
-                  <p>The deploy pack builds local images; no public container registry is required. It uses host networking for PASV/CPSV addresses, passive ranges, and FXP peer checks.</p>
-                  <p>Run master and sitebot on the master host. Add the optional local-slave profile there, or initialize <code>slave.compose.yml</code> on another machine.</p>
+                  <p>Use Linux x86_64 with Docker Engine, Compose v2, Bash and Git. The installer pulls public images from GHCR. No local build or registry login is required.</p>
+                  <p>Run <code>bash docker/setup.sh</code> from the repository root. Choose <code>master</code> for a master and local slave with an optional IRC sitebot. Configure storage, ports and your administrator account before starting.</p>
+                  <p class="guide-more"><a href="https://github.com/WeaveFTPd/WeaveFTPd/blob/main/docker/QUICKSTART.md">Docker quickstart and first login</a></p>
                   <p class="guide-more"><a href="https://github.com/WeaveFTPd/WeaveFTPd/wiki/Docker">Docker deployment guide <i data-lucide="arrow-up-right" aria-hidden="true"></i></a></p>
                 </div>
                 <div class="guide-subsection">
