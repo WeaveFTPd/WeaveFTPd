@@ -425,6 +425,35 @@ plugins:
 
 This keeps site-local plugin settings out of Git-tracked example files.
 
+### Ident And Trusted Bouncers
+
+```yaml
+ident_enabled: false
+ident_timeout: 3
+trusted_bouncers: []
+# trusted_bouncers: ["192.0.2.10/32"]
+```
+
+`*@ip` masks need no ident lookup. An ident-specific mask such as
+`alice@192.0.2.0/24` requires both fields to match the same rule. Enable
+`ident_enabled` for direct TCP ident lookups when needed; lookup failures do
+not bypass ident-specific masks. Unlike older versions, the ident portion
+is no longer silently ignored. The timeout covers connecting and reading.
+
+IDNT is disabled unless the actual control-connection peer matches an explicit
+IP or CIDR in `trusted_bouncers`. Listed peers must send
+`IDNT ident@client-ip:hostname` before USER. It is accepted only once, silently
+for glftpd/cbbncd compatibility; untrusted, repeated or late IDNT is rejected.
+Only the numeric client IP is used for access checks, never the supplied
+hostname. IPv6 and cbbncd's escaped hostname field are supported. A forwarded
+`*` ident means unknown, not a match for an ident-specific mask.
+
+Only list bouncers you control: a trusted bouncer can assert client identities.
+Firewall the backend control port appropriately. Sessions show the forwarded
+IP with port `0`, since IDNT does not carry the original client port. Password,
+TLS, ban and account checks still apply. Ident itself is not a replacement
+for password authentication.
+
 ## VFS Sync API
 
 External archive scripts can move/delete files behind WeaveFTPd, but the master
@@ -949,6 +978,14 @@ of those archive slaves by deleting the oldest archived releases already under
 that rule's destination path until the new release fits.
 
 Example delete rule:
+
+For observation before enabling real moves, set `dry_run: true` in the
+spacekeeper configuration. It logs `DRY-RUN` decisions without deleting,
+moving, starting archive workers or updating release metadata. Action switches
+still apply. Use a small rule set and a long interval for large/NFS trees.
+The preview does not verify physical target mounts, simulate shared capacity
+across rules, or provide a crash-recovery job ledger. Keep it enabled until
+the production routing and metadata migration have been verified.
 
 ```yml
 - name: "0day-delete"

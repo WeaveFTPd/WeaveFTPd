@@ -1,8 +1,79 @@
 WeaveFTPd Changelog
 ================
 
-1.3.0
------
+1.10.0 (2026-12-12)
+-------------------
+- Fix slave replies lost during waiter registration and release waiters on disconnect.
+- Skip slave polling for fully checksummed SFV races. Retain live transfer checks
+  for ZIP races and unknown CRCs. Preserve race records while the VFS is empty.
+- Deliver cached audio metadata once and retry failed IMDb and TVMaze lookups.
+- Add login and idle timeouts, connection limits, CIDR masks, ident and trusted
+  bouncer IDNT support. Check IP access before password verification.
+- Add EPSV/EPRT support and optional data-peer restrictions. Keep FXP enabled
+  by default. Charge partial downloads for bytes sent and add path-based credit rules.
+- Use the VFS subtree index during relocation and cache group file lookups.
+- Show movie and TV information on three lines; keep audio and sample on one.
+  Use red AUTONUKE labels, orange reasons and correct grouped disk totals.
+
+Upgrade: Review ident-specific masks before deploying. Non-wildcard ident masks
+now require a matching identity. Login and idle timeouts default to 60 and 900
+seconds respectively. See README for trusted bouncers and credit rules.
+
+Historical milestones
+---------------------
+Versions 1.3.1 through 1.9.0 are retrospective groupings, not original release
+dates. Tags under history/ identify source snapshots, which still report 1.3.0.
+The December changes first ship together in 1.10.0.
+
+1.9.0 (2026-12-02, estimated; no separate snapshot)
+- Add optional virtual incomplete and nuked release collections and reload VFS
+  visibility rules on rehash.
+- Protect configured section containers. Add opt-in extension and subdirectory
+  checks for Sample and Proof without restricting adjacent Subs directories.
+- Add archive cleanup scopes for autonuke and a read-only Spacekeeper dry run.
+
+1.8.0 (2026-11-22)
+- Add persistent private mailboxes, login notifications and SITE HELP entries.
+- Preserve MDTM timestamps, scale race speed displays and include UNNUKE
+  reasons and original archive categories.
+
+1.7.1 (2026-11-20)
+- Improve the readability of nuke and autonuke announcements.
+
+1.7.0 (2026-11-17)
+- Honor SSCN on passive transfers and handle TLS shutdown and live file reads.
+- Free failed upload paths for reupload, preserve virtual links on remerge,
+  isolate race database paths and correct slowkick timing and session cleanup.
+- Add release-scoped slowkick bans, section spelling checks, strict SFV payload
+  checks and native DMS/LHA support in ZIP sections.
+- Verify IRC operator status and configure channel privacy modes.
+
+1.6.1 (2026-10-24)
+- Preserve spaced CWD and STAT paths, isolate STAT from PRET and retain CA
+  identifiers when issuing Docker certificates.
+
+1.6.0 (2026-10-19)
+- Publish daemon and sitebot images to GHCR, add the interactive Docker
+  installer, improve race listings and log data-channel TLS failures.
+
+1.5.0 (2026-09-17)
+- Add SITE NUKES history, mark removed releases and tighten SITE permissions.
+- Expand SITE USER, support quiet login and refresh group data during GADDUSER.
+
+1.4.1 (2026-09-08)
+- Match duplicate replies to racing clients, honor per-session XDUPE and
+  distinguish existing files from active uploads. Display SITE BW in Mb/s or Gb/s.
+
+1.4.0 (2026-08-18)
+- Pipeline slave writes, correct transfer timing and bound the remerge CRC queue.
+- Audit built-in commands, improve IRC splitting and support no-SFV exclusions.
+
+1.3.1 (2026-08-12)
+- Harden credential logging and TLS defaults, update sitebot crypto and migrate
+  IMDb lookups to api.tiffara.com. Improve CWD banners and multi-disc race names.
+
+1.3.0 (2026-08-05)
+------------------
 
 Compatibility
 - Slave control connections now fail closed. Before upgrading a master/slave
@@ -22,46 +93,8 @@ Security
   and `DELMASK` commands for deployments that cannot use mTLS. Global slave
   allow/deny lists remain additional filters rather than authentication.
 - Extended auth-state backups to include the persistent slave mask file.
-- Moved sensitive online/account lookup SITE commands (`SEEN`, `LASTLOGIN`,
-  `GROUPS`, `GROUP`, `GINFO`, `GRP`, and `TRAFFIC`) out of the public ACL
-  defaults and into the staff command group while keeping `BW` public.
 
 Reliability and race integrity
-- Preserve master-owned virtual links across slave remerges and snapshot reloads.
-- Keep race database rename/delete/metadata updates within exact, case-sensitive directory subtrees.
-- Add opt-in section-case checks for FTP writes to prevent duplicate section spellings.
-- Add opt-in strict SFV release-root uploads without changing Sample/Subs or ZIP-style section policies.
-- Recognize DMS/LHA payloads in ZIP-style sections and autonuke defaults without
-  treating native Amiga archives as ZIP files for integrity checks.
-- Abort live downloads of failed uploads and release their path reservations
-  before replying, so stalled downloaders do not block a clean reupload.
-- Add optional rolling-window upload speed checks and release-scoped slowkick
-  bans that keep the FTP connection and other releases available.
-- Start slave slowkick grace periods at the first data byte, excluding setup.
-- Release kicked user/group login slots while transfer cleanup finishes.
-- Wait for pending uploads to create their files before following downloads,
-  with bounded waits and source-failure handling.
-- Enforce SFV file restrictions independently of the SFV-first requirement.
-- Avoid concurrent reads of the control connection during AUTH TLS in session
-  snapshots and kicks; retain the registered peer address and original transport
-  to prevent session-monitor crashes during TLS upgrades.
-- Treat duplicate race upload attempts for a file already being uploaded as a
-  normal duplicate/X-DUPE reply instead of a temporary retry response, matching
-  racer expectations from glFTPd-style sites.
-- Limit duplicate X-DUPE text to FTP sessions that enabled `SITE XDUPE`, so
-  plain racers still receive a normal `553 Requested action not taken. File
-  exists.` response.
-- Report still-uploading race collisions as `553 file is being uploaded by
-  another user`, which cbftp treats as a duplicate without exposing user
-  names.
-- Prefer the DrFTPD-style `553 Requested action not taken. File exists.`
-  duplicate response whenever the target already exists, even if stale
-  in-progress state is still visible.
-- Show `SITE BW` speeds in network bandwidth units (`Mb/s` or `Gb/s`) instead
-  of storage-style `MB/s`.
-- Multi-disc races now follow pzs-ng announce naming: `CD1`, `DISC1`, `DISK1`,
-  and `DVD1` races retain independent totals but display as
-  `Parent.Release/CD1` instead of losing the parent release name.
 - Prevented zip races from reporting COMPLETE while the expected part count is
   still unknown. Completion now always requires a known positive total.
 - Consolidated SFV checksum-state decisions so an unknown checksum is not
@@ -76,10 +109,6 @@ Audio
 - Extended automatic SFV-based `<release>.m3u` generation to FLAC sections.
   `zipscript.audio.create_m3u` now covers both MP3 and FLAC releases and still
   leaves an existing playlist untouched.
-
-Integrations
-- Migrated daemon and sitebot IMDb lookups from the retired imdbapi.dev host
-  to the schema-compatible api.tiffara.com endpoint.
 
 Setup and documentation
 - Added `./setup.sh slavecert <name>` for issuing a separate client identity per
