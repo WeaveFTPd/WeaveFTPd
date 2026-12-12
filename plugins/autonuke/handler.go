@@ -100,6 +100,7 @@ type patternRule struct {
 type deleteRule struct {
 	Enabled        bool
 	DeleteAfterMin int
+	Sections       []string
 }
 
 type releaseCandidate struct {
@@ -387,6 +388,9 @@ func (h *Handler) handleHalfEmpty(rel releaseCandidate) bool {
 		return false
 	}
 	for _, file := range files {
+		if file.IsDir || file.IsSymlink || auxiliaryPayloadPath(rel.Path, file.Path) {
+			continue
+		}
 		ext := strings.TrimPrefix(strings.ToLower(path.Ext(file.Name)), ".")
 		for _, allowed := range rule.PayloadExtensions {
 			if ext == strings.TrimPrefix(strings.ToLower(allowed), ".") {
@@ -396,6 +400,21 @@ func (h *Handler) handleHalfEmpty(rel releaseCandidate) bool {
 		}
 	}
 	return h.applyTimedRule(rel, "halfempty", rule.timedRule, timedNukeReason(rule.Reason, rule.NukeAfterMin), "")
+}
+
+// Supporting material is not evidence that the main release payload arrived.
+func auxiliaryPayloadPath(root, filePath string) bool {
+	relative := strings.TrimPrefix(path.Dir(filePath), path.Clean(root)+"/")
+	if path.Dir(filePath) == path.Clean(root) {
+		return false
+	}
+	for _, component := range strings.Split(relative, "/") {
+		switch strings.ToLower(component) {
+		case "sample", "samples", "subs", "subtitles", "proof", "proofs", "covers":
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) handleIncomplete(rel releaseCandidate) bool {
@@ -557,18 +576,24 @@ func (h *Handler) warningFile(rel releaseCandidate, key string) string {
 
 func (h *Handler) cleanupOldNukes() {
 	limitMinutes := h.cfg.DeleteNukes.DeleteAfterMin
-	if limitMinutes <= 0 {
+	if limitMinutes <= 0 || strings.TrimSpace(h.cfg.NukedPrefix) == "" {
 		return
 	}
-	for _, pattern := range h.currentSectionPatterns() {
-		base := sectionPatternBase(pattern)
-		for _, entry := range h.svc.Bridge.PluginListDir(base) {
-			if !entry.IsDir {
-				continue
-			}
+	patterns := h.currentSectionPatterns()
+	for _, pattern := range h.cfg.DeleteNukes.Sections {
+		patterns = append(patterns, path.Clean(expandDateTokens(pattern)))
+	}
+	seen := make(map[string]bool)
+	for _, pattern := range dedupeStrings(patterns) {
+		for _, entry := range h.expandPattern(pattern) {
+			base := path.Dir(entry.Path)
 			if !strings.HasPrefix(entry.Name, h.cfg.NukedPrefix) {
 				continue
 			}
+			if seen[entry.Path] || h.isProtectedBase(entry.Path) || isDatedBucketName(entry.Name) {
+				continue
+			}
+			seen[entry.Path] = true
 			age := h.nukedAgeMinutes(path.Join(base, entry.Name), entry.ModTime)
 			if age < limitMinutes {
 				continue
@@ -1123,6 +1148,7 @@ func loadConfig(raw map[string]interface{}) config {
 	cfg.DeleteNukes = deleteRule{
 		Enabled:        boolValue(deleteRaw, boolValue(raw, true, "delete_nukes", "DELETENUKES"), "enabled"),
 		DeleteAfterMin: intValue(deleteRaw, intValue(raw, 180, "time_to_delete_minutes", "TIMETODELEM"), "delete_after_min"),
+		Sections:       normalizeSectionPatterns(stringSliceValue(deleteRaw, "sections")),
 	}
 	return cfg
 }

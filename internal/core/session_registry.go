@@ -146,12 +146,12 @@ func listActiveSessions() []sessionSnapshot {
 		}
 		snap := sessionSnapshot{
 			ID:         s.ID,
-			Remote:     s.remoteAddress,
 			CurrentDir: s.CurrentDir,
 			StartedAt:  s.StartedAt,
 			LoggedIn:   s.IsLogged && !s.disconnected.Load(),
 		}
 		s.stateMu.RLock()
+		snap.Remote = s.remoteAddress
 		snap.LastCommandAt = s.LastCommandAt
 		snap.TransferDirection = s.TransferDirection
 		snap.TransferPath = s.TransferPath

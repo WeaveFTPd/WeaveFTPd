@@ -241,3 +241,6 @@ allowed:
 delete_nukes:
   enabled: true
   delete_after_min: 180
+  # Additional cleanup-only sections; never scanned for new nukes.
+  # Example: ["/ARCHiVE/TV-NL/*", "/ARCHiVE/MP3/*/*"]
+  sections: []

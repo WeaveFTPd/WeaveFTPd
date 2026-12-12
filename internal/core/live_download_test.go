@@ -37,11 +37,11 @@ func (b *failedFollowerBridge) AbortTransfer(_ string, index int32, _ string) bo
 	b.once.Do(func() { close(b.abort) })
 	return true
 }
-func (b *failedFollowerBridge) SlaveConnectAndSend(_, _, _, _ string, _ int64, _, _ bool, _ byte, ready TransferReadyFunc) (uint32, int64, error) {
+func (b *failedFollowerBridge) SlaveConnectAndSend(_, _, _, _ string, _ int64, _, _ bool, _ byte, ready TransferReadyFunc, _ func(int64)) (uint32, int64, error) {
 	ready("storage", 123)
 	return b.send()
 }
-func (b *failedFollowerBridge) SlaveSendPassthrough(_ string, _ int32, _, _, _ string, _ int64, _ byte) (uint32, int64, error) {
+func (b *failedFollowerBridge) SlaveSendPassthrough(_ string, _ int32, _, _, _ string, _ int64, _ byte, _ func(int64)) (uint32, int64, error) {
 	return b.send()
 }
 func (b *failedFollowerBridge) send() (uint32, int64, error) {

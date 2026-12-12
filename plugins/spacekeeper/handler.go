@@ -46,6 +46,7 @@ type Handler struct {
 	interval        time.Duration
 	enableFreeSpace bool
 	enableArchive   bool
+	dryRun          bool
 	rules           []rule
 	debug           bool
 	stopCh          chan struct{}
@@ -73,6 +74,7 @@ func (h *Handler) Init(svc *plugin.Services, cfg map[string]interface{}) error {
 	h.interval = durationSecondsConfig(cfg, "interval_seconds", 60)
 	h.enableFreeSpace = boolConfig(cfg, "enable_freespace_actions", true)
 	h.enableArchive = boolConfig(cfg, "enable_archive_actions", true)
+	h.dryRun = boolConfig(cfg, "dry_run", false)
 	h.debug = boolConfig(cfg, "debug", svc != nil && svc.Debug)
 	h.rules = parseRules(cfg["rules"])
 	if h.interval < 5*time.Second {
@@ -133,6 +135,10 @@ func (h *Handler) evaluate(now time.Time) {
 	for _, rule := range h.rules {
 		state, ok := findSlaveState(states, rule.Slave)
 		if !ok || !state.Available || state.ReadOnly {
+			continue
+		}
+		if h.dryRun {
+			h.previewRule(rule, state, now, activeTransfers)
 			continue
 		}
 		switch strings.ToLower(rule.Action) {

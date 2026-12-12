@@ -39,6 +39,10 @@
 # How often to evaluate all rules.
 interval_seconds: 60
 
+# Observe decisions only: no deletes, moves, workers or metadata writes.
+# This does not verify physical target mounts or simulate capacity across rules.
+dry_run: false
+
 # Global switches for the two sides of the plugin.
 enable_freespace_actions: true
 enable_archive_actions: true

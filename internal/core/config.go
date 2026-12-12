@@ -47,6 +47,8 @@ type Config struct {
 	// VFS and create on matching writable slaves. Nested dirs such as
 	// "/FOREIGN/TV-NL" are supported.
 	Sections []string `yaml:"sections"`
+	// Client writes below these containers must stay within configured sections.
+	SectionContainers []string `yaml:"section_containers"`
 	// Reject writes through case variants of configured section paths.
 	StrictSectionCase bool `yaml:"strict_section_case"`
 	// HiddenVFSPaths are master-side virtual paths/subtrees that should be
@@ -101,11 +103,18 @@ type Config struct {
 	DenyDataEncrypted  string `yaml:"denydatauncrypted"`
 
 	// User Limits
-	MaxConnections int  `yaml:"max_connections"` // Global max concurrent connections
-	Passthrough    bool `yaml:"passthrough"`     // Direct client→slave transfers (drftpd-style)
-	MaxUsers       int  `yaml:"max_users"`
-	MaxUsersPerIP  int  `yaml:"max_users_per_ip"`
-	TotalUsers     int  `yaml:"total_users"`
+	MaxConnections   int          `yaml:"max_connections"`    // Global max concurrent connections
+	LoginTimeout     int          `yaml:"login_timeout"`      // Seconds; zero uses 60, negative disables.
+	IdleTimeout      int          `yaml:"idle_timeout"`       // Seconds; zero uses 900, negative disables.
+	Passthrough      bool         `yaml:"passthrough"`        // Direct client→slave transfers (drftpd-style)
+	RestrictDataPeer bool         `yaml:"restrict_data_peer"` // Reject third-party data peers; disables FXP.
+	CreditRules      []CreditRule `yaml:"credit_rules"`
+	IdentEnabled     bool         `yaml:"ident_enabled"`
+	IdentTimeout     int          `yaml:"ident_timeout"`
+	TrustedBouncers  []string     `yaml:"trusted_bouncers"`
+	MaxUsers         int          `yaml:"max_users"`
+	MaxUsersPerIP    int          `yaml:"max_users_per_ip"`
+	TotalUsers       int          `yaml:"total_users"`
 
 	// File Rules
 	FileNamesLower bool              `yaml:"file_names_lowercase"`
@@ -136,9 +145,10 @@ type Config struct {
 	ShowCWDBanner      bool   `yaml:"show_cwd_banner"`
 	ShowRealOwnerGroup bool   `yaml:"show_real_owner_group"`
 	// Nuke
-	NukeMaxMultiplier int              `yaml:"nuke_max_multiplier"`
-	NukeDirStyle      string           `yaml:"nukedir_style"`
-	Zipscript         zipscript.Config `yaml:"zipscript"`
+	NukeMaxMultiplier  int                      `yaml:"nuke_max_multiplier"`
+	NukeDirStyle       string                   `yaml:"nukedir_style"`
+	ReleaseCollections ReleaseCollectionsConfig `yaml:"release_collections"`
+	Zipscript          zipscript.Config         `yaml:"zipscript"`
 
 	// Plugins
 	Plugins         map[string]map[string]interface{} `yaml:"plugins"`
@@ -271,6 +281,22 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config is nil")
 	}
 	var errs []string
+	if c.IdentTimeout < 0 || c.IdentTimeout > 30 {
+		errs = append(errs, "ident_timeout must be between 0 and 30 seconds")
+	}
+	for _, entry := range c.TrustedBouncers {
+		if !validTrustedBouncer(entry) {
+			errs = append(errs, fmt.Sprintf("trusted_bouncers requires explicit IPs or nonzero CIDR prefixes: %q", entry))
+		}
+	}
+	for _, rule := range c.CreditRules {
+		if !strings.HasPrefix(rule.Path, "/") || (rule.UploadRatio != nil && *rule.UploadRatio < 0) {
+			errs = append(errs, "credit_rules requires absolute paths and nonnegative upload_ratio")
+		}
+	}
+	if err := c.ReleaseCollections.Validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
 
 	mode := strings.ToLower(strings.TrimSpace(c.Mode))
 	switch mode {
@@ -563,6 +589,7 @@ func (c *Config) Rehash() (string, error) {
 	// Release management
 	c.NukeMaxMultiplier = fresh.NukeMaxMultiplier
 	c.NukeDirStyle = fresh.NukeDirStyle
+	c.ReleaseCollections = fresh.ReleaseCollections
 	c.DLIncomplete = fresh.DLIncomplete
 	c.Zipscript = fresh.Zipscript
 	c.Zipscript.ApplyDefaults()
@@ -587,7 +614,10 @@ func (c *Config) Rehash() (string, error) {
 	// Slaves policy
 	c.Slaves = fresh.Slaves
 	c.Sections = fresh.Sections
+	c.SectionContainers = fresh.SectionContainers
 	c.StrictSectionCase = fresh.StrictSectionCase
+	c.HiddenVFSPaths = fresh.HiddenVFSPaths
+	c.ExcludeVFSPaths = fresh.ExcludeVFSPaths
 	c.API = fresh.API
 
 	// Security / TLS policy (policy toggles, not socket-level TLS itself)
@@ -598,6 +628,12 @@ func (c *Config) Rehash() (string, error) {
 
 	// User limits
 	c.MaxConnections = fresh.MaxConnections
+	c.LoginTimeout = fresh.LoginTimeout
+	c.IdleTimeout = fresh.IdleTimeout
+	c.RestrictDataPeer = fresh.RestrictDataPeer
+	c.CreditRules = fresh.CreditRules
+	c.IdentEnabled, c.IdentTimeout = fresh.IdentEnabled, fresh.IdentTimeout
+	c.TrustedBouncers = fresh.TrustedBouncers
 	c.MaxUsers = fresh.MaxUsers
 	c.MaxUsersPerIP = fresh.MaxUsersPerIP
 	c.TotalUsers = fresh.TotalUsers

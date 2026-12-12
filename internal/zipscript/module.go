@@ -430,6 +430,9 @@ func MarkEmptyDirsOnRescan(cfg Config) bool {
 }
 
 func ValidateUpload(cfg Config, uploadUser *user.User, dirPath, fileName string, existingNames []string, existingDirs []string, sfvEntries map[string]uint32) error {
+	if err := ValidateAuxiliaryUpload(cfg, dirPath, fileName); err != nil {
+		return err
+	}
 	if isConfiguredRaceContainerUpload(cfg, dirPath, fileName) {
 		return errors.New("zipscript: upload files inside a release directory, not the section or dated folder")
 	}
