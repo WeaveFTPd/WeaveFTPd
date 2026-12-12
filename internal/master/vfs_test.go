@@ -76,6 +76,7 @@ func TestVFSRaceStatsUseCachedDirectChildren(t *testing.T) {
 	})
 
 	vfs.AddFile("/site/FLAC/release/01-track.flac", VFSFile{
+		Checksum: 1,
 		Size:     100,
 		Seen:     true,
 		Owner:    "steel",
@@ -83,6 +84,7 @@ func TestVFSRaceStatsUseCachedDirectChildren(t *testing.T) {
 		XferTime: 1000,
 	})
 	vfs.AddFile("/site/FLAC/release/02-track.flac", VFSFile{
+		Checksum: 2,
 		Size:     200,
 		Seen:     true,
 		Owner:    "steel",
@@ -179,6 +181,7 @@ func TestVFSRaceStatsRefreshAfterDelete(t *testing.T) {
 		"02-track.mp3": 2,
 	})
 	vfs.AddFile("/site/MP3/release/01-track.mp3", VFSFile{
+		Checksum: 1,
 		Size:     100,
 		Seen:     true,
 		Owner:    "n0pe",
@@ -186,6 +189,7 @@ func TestVFSRaceStatsRefreshAfterDelete(t *testing.T) {
 		XferTime: 1000,
 	})
 	vfs.AddFile("/site/MP3/release/02-track.mp3", VFSFile{
+		Checksum: 2,
 		Size:     200,
 		Seen:     true,
 		Owner:    "n0pe",
@@ -424,8 +428,8 @@ func TestVFSPurgeUnseenSubtreeKeepsRecentUnseenUpload(t *testing.T) {
 func TestVFSScopedRemergePurgesUnseenSubtreeOnly(t *testing.T) {
 	vfs := NewVirtualFileSystem()
 	vfs.AddFile("/TV-1080P", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
-	vfs.AddFile("/TV-1080P/old", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
-	vfs.AddFile("/TV-1080P/old/file.r00", VFSFile{Size: 100, Seen: true, SlaveName: "LOCAL"})
+	vfs.AddFile("/TV-1080P/old", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL", LastModified: time.Now().Add(-time.Hour).Unix()})
+	vfs.AddFile("/TV-1080P/old/file.r00", VFSFile{Size: 100, Seen: true, SlaveName: "LOCAL", LastModified: time.Now().Add(-time.Hour).Unix()})
 	vfs.AddFile("/TV-1080P/keep", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
 	vfs.AddFile("/X265/other", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
 
@@ -889,7 +893,7 @@ func TestVFSRaceStatsIgnoreVerifiedFilesWithoutXferTime(t *testing.T) {
 	}
 }
 
-func TestVFSVerifiedPresentFilesFilteredExcludeUploading(t *testing.T) {
+func TestVFSVerifiedPresentFilesIgnoreStaleUploadingSnapshot(t *testing.T) {
 	vfs := NewVirtualFileSystem()
 	vfs.AddFile("/X265/release", VFSFile{IsDir: true, Seen: true})
 	vfs.SetSFVData("/X265/release", "release.sfv", map[string]uint32{
@@ -902,8 +906,8 @@ func TestVFSVerifiedPresentFilesFilteredExcludeUploading(t *testing.T) {
 	verified := vfs.GetVerifiedSFVPresentFilesFiltered("/X265/release", map[string]bool{
 		"file2.r01": true,
 	})
-	if len(verified) != 1 || !verified["file1.r00"] || verified["file2.r01"] {
-		t.Fatalf("expected uploading file to be excluded from verified set, got %+v", verified)
+	if len(verified) != 2 || !verified["file1.r00"] || !verified["file2.r01"] {
+		t.Fatalf("verified CRCs must survive a stale uploading snapshot, got %+v", verified)
 	}
 }
 
@@ -925,7 +929,7 @@ func TestVFSRaceStatsFilteredExcludeUploading(t *testing.T) {
 	vfs.AddFile("/X265/release/live.r01", VFSFile{
 		Size:     200,
 		Seen:     true,
-		Checksum: 2,
+		Checksum: 0,
 		XferTime: 1000,
 		Owner:    "liveuser",
 		Group:    "Admin",

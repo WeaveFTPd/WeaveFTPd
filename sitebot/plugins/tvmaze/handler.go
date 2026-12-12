@@ -550,8 +550,8 @@ func (p *TVMazePlugin) doLookup(job tvmazeJob) {
 		}
 	}
 	if text == "" {
-		text = fmt.Sprintf("TV-INFO: [%s] %s - Genre: %s - Type: %s - Link: %s\nTV-INFO: [%s] %s - Network: %s - Rating: %s - Language: %s",
-			job.section, job.rel, genres, showType, link, job.section, job.rel, network, rating, language)
+		text = fmt.Sprintf("TV-INFO: [%s] %s\nTV-INFO: Genre: %s - Type: %s - Network: %s\nTV-INFO: Rating: %s - Language: %s - Link: %s",
+			job.section, job.rel, genres, showType, network, rating, language, link)
 	}
 
 	if p.asyncEmit != nil {

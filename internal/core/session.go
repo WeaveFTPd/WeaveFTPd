@@ -55,6 +55,10 @@ func sanitizeLoggedFTPLine(line string) string {
 
 // Session represents an active FTP client connection and its state.
 type Session struct {
+	clientIP     string
+	clientIdent  string
+	idntReceived bool
+	identQueried bool
 	// Immutable after registration; Conn is replaced by the command loop on AUTH TLS.
 	controlTransport net.Conn
 	remoteAddress    string
@@ -65,16 +69,17 @@ type Session struct {
 	Conn          net.Conn
 	User          *user.User
 	Config        *Config
-	ACLEngine     *acl.Engine    // Engine for handling permissions/flags
-	DupeChecker   interface{}    // dupe.DupeChecker for duplicate checking
-	MasterManager interface{}    // *master.Manager for master/slave operations
-	IsLogged      bool           // Login state (synchronized with commands.go)
-	CurrentDir    string         // Virtual path
-	TransferType  string         // TYPE state ("A" or "I")
-	RenameFrom    string         // Source for RNTO
-	SSCN          bool           // Secure FXP mode
-	DataListen    net.Listener   // For PASV mode
-	ActiveAddr    string         // For PORT mode (Fixes the undefined error in commands.go)
+	ACLEngine     *acl.Engine  // Engine for handling permissions/flags
+	DupeChecker   interface{}  // dupe.DupeChecker for duplicate checking
+	MasterManager interface{}  // *master.Manager for master/slave operations
+	IsLogged      bool         // Login state (synchronized with commands.go)
+	CurrentDir    string       // Virtual path
+	TransferType  string       // TYPE state ("A" or "I")
+	RenameFrom    string       // Source for RNTO
+	SSCN          bool         // Secure FXP mode
+	DataListen    net.Listener // For PASV mode
+	ActiveAddr    string       // For PORT mode (Fixes the undefined error in commands.go)
+	epsvOnly      bool
 	IsTLS         bool           // Control channel encryption state
 	DataTLS       bool           // Data channel encryption state (PROT P)
 	GroupMap      map[string]int // groupname -> GID mapping
@@ -132,6 +137,16 @@ func readLinePure(reader *bufio.Reader) (string, error) {
 
 // HandleSession initializes the session and manages the command read loop.
 func HandleSession(conn net.Conn, tlsConfig *tls.Config, cfg *Config, aclEngine *acl.Engine, dupeChecker interface{}) {
+	cfg.rehashMu.RLock()
+	limit := cfg.MaxConnections
+	cfg.rehashMu.RUnlock()
+	if !acquireControlConnection(limit) {
+		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+		fmt.Fprint(conn, "421 Too many connections. Try again later.\r\n")
+		_ = conn.Close()
+		return
+	}
+	defer acceptedControlConnections.Add(-1)
 	session := &Session{
 		Conn:          conn,
 		Config:        cfg,
@@ -147,6 +162,7 @@ func HandleSession(conn net.Conn, tlsConfig *tls.Config, cfg *Config, aclEngine 
 	registerSession(session)
 	defer unregisterSession(session.ID)
 	defer session.Conn.Close()
+	defer session.clearPassiveTransferSetup()
 
 	// Initial Banner
 	fmt.Fprintf(session.Conn, "220-%s WeaveFTPd v%s\r\n220 Ready.\r\n",
@@ -156,8 +172,22 @@ func HandleSession(conn net.Conn, tlsConfig *tls.Config, cfg *Config, aclEngine 
 
 	// Main Command Loop
 	for {
+		cfg.rehashMu.RLock()
+		deadline := session.commandReadDeadline(time.Now())
+		cfg.rehashMu.RUnlock()
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			_ = session.Conn.SetWriteDeadline(time.Now().Add(time.Second))
+			fmt.Fprint(session.Conn, "421 Control connection timed out.\r\n")
+			return
+		}
+		_ = session.Conn.SetReadDeadline(deadline)
 		line, err := readLinePure(controlReader)
+		_ = session.Conn.SetReadDeadline(time.Time{})
 		if err != nil {
+			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+				_ = session.Conn.SetWriteDeadline(time.Now().Add(time.Second))
+				fmt.Fprint(session.Conn, "421 Control connection timed out.\r\n")
+			}
 			return
 		}
 		if session.disconnected.Load() {
@@ -186,6 +216,10 @@ func HandleSession(conn net.Conn, tlsConfig *tls.Config, cfg *Config, aclEngine 
 			log.Printf("[CMD] raw=%q cmd=%q args=%q", sanitizeLoggedFTPLine(line), cmd, logArgs)
 		}
 		session.touchActivity()
+		if !session.IsLogged && commandNeedsLogin(cmd) {
+			fmt.Fprint(session.Conn, "530 Please log in first.\r\n")
+			continue
+		}
 
 		// Handle AUTH TLS to upgrade the control channel
 		if cmd == "AUTH" && len(args) > 0 && strings.ToUpper(args[0]) == "TLS" {
@@ -242,6 +276,7 @@ func HandleSession(conn net.Conn, tlsConfig *tls.Config, cfg *Config, aclEngine 
 		if quit := session.processCommand(cmd, args, tlsConfig); quit {
 			break
 		}
+		session.touchActivity()
 	}
 }
 
@@ -254,6 +289,10 @@ func (s *Session) getRawDataConn() (net.Conn, error) {
 		}
 		s.DataListen.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second))
 		conn, err := s.DataListen.Accept()
+		for err == nil && !s.dataPeerAllowed(conn.RemoteAddr()) {
+			conn.Close()
+			conn, err = s.DataListen.Accept()
+		}
 		s.DataListen.Close()
 		s.DataListen = nil
 

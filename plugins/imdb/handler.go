@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"weaveftpd/internal/metadatacache"
 	"weaveftpd/internal/plugin"
 )
 
@@ -38,12 +39,14 @@ type Handler struct {
 	version  string
 	proxy    string
 
-	client   *http.Client
-	jobs     chan job
-	seen     map[string]bool
-	seenMu   sync.Mutex
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	client      *http.Client
+	lookupCache metadatacache.Cache[*imdbTitle]
+	jobs        chan job
+	seen        map[string]bool
+	pending     map[string]bool
+	seenMu      sync.Mutex
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 type job struct {
@@ -55,10 +58,11 @@ type job struct {
 // New returns an uninitialised Handler. Init() wires it up.
 func New() *Handler {
 	return &Handler{
-		client: &http.Client{Timeout: 10 * time.Second},
-		jobs:   make(chan job, 128),
-		seen:   make(map[string]bool),
-		stopCh: make(chan struct{}),
+		client:  &http.Client{Timeout: 10 * time.Second},
+		jobs:    make(chan job, 128),
+		seen:    make(map[string]bool),
+		pending: make(map[string]bool),
+		stopCh:  make(chan struct{}),
 	}
 }
 
@@ -118,14 +122,14 @@ func (h *Handler) OnEvent(evt *plugin.Event) error {
 	}
 
 	h.seenMu.Lock()
-	if h.seen[evt.Path] {
+	if h.seen[evt.Path] || h.pending[evt.Path] {
 		h.seenMu.Unlock()
 		return nil
 	}
-	h.seen[evt.Path] = true
-	if len(h.seen) > 2000 {
-		h.seen = make(map[string]bool)
+	if h.pending == nil {
+		h.pending = make(map[string]bool)
 	}
+	h.pending[evt.Path] = true
 	h.seenMu.Unlock()
 
 	log.Printf("[IMDB] queued lookup for %s", evt.Filename)
@@ -133,6 +137,7 @@ func (h *Handler) OnEvent(evt *plugin.Event) error {
 	select {
 	case h.jobs <- job{dirPath: evt.Path, relname: evt.Filename, section: evt.Section}:
 	default:
+		h.finishJob(evt.Path, false)
 		log.Printf("[IMDB] job queue full, dropping %s", evt.Filename)
 	}
 	return nil
@@ -149,7 +154,7 @@ func (h *Handler) worker() {
 		case <-h.stopCh:
 			return
 		case j := <-h.jobs:
-			h.doLookup(j)
+			h.runJob(j)
 		}
 	}
 }
@@ -192,30 +197,35 @@ type imdbTitle struct {
 	} `json:"spokenLanguages"`
 }
 
-func (h *Handler) doLookup(j job) {
+func (h *Handler) doLookup(j job) bool {
 	title, year := parseMovieName(j.relname)
 	if title == "" {
 		log.Printf("[IMDB] parseMovieName returned empty title for %s, skipping", j.relname)
-		return
+		return false
 	}
 	log.Printf("[IMDB] lookup %s (title=%q year=%d)", j.relname, title, year)
 
 	best, err := h.lookupTitle(title, year)
 	if err != nil {
 		log.Printf("[IMDB] search %q failed: %v", title, err)
-		return
+		return false
 	}
 
 	content := formatIMDBFile(best, h.version)
 	filePath := path.Join(j.dirPath, ".imdb")
 	if err := h.svc.Bridge.WriteFile(filePath, []byte(content)); err != nil {
 		log.Printf("[IMDB] WriteFile %s failed: %v", filePath, err)
-		return
+		return false
 	}
 	log.Printf("[IMDB] Wrote .imdb for %s", j.relname)
+	return true
 }
 
 func (h *Handler) lookupTitle(title string, year int) (*imdbTitle, error) {
+	return h.lookupCache.Get(fmt.Sprintf("%s|%d", strings.ToLower(title), year), func() (*imdbTitle, error) { return h.lookupTitleUncached(title, year) })
+}
+
+func (h *Handler) lookupTitleUncached(title string, year int) (*imdbTitle, error) {
 	searchURL := imdbAPIBaseURL + "/search/titles?query=" + url.QueryEscape(title)
 	var sr imdbSearchResp
 	if err := getIMDBJSON(h.client, searchURL, &sr); err != nil {

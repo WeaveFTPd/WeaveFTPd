@@ -3,6 +3,7 @@ package core
 import (
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"weaveftpd/internal/metrics"
@@ -105,6 +106,7 @@ func (s *Session) currentTransferSpeedBytes() float64 {
 
 type bandwidthTrackingConn struct {
 	net.Conn
+	written   atomic.Int64 // Lifetime total, independent of session cancellation/reset.
 	session   *Session
 	direction string
 }
@@ -120,6 +122,7 @@ func (c *bandwidthTrackingConn) Read(p []byte) (int, error) {
 func (c *bandwidthTrackingConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 && c.direction == "download" {
+		c.written.Add(int64(n))
 		c.session.addTransferBytes(int64(n))
 	}
 	return n, err
@@ -129,6 +132,7 @@ func (c *bandwidthTrackingConn) ReadFrom(r io.Reader) (int64, error) {
 	if rf, ok := c.Conn.(io.ReaderFrom); ok {
 		n, err := rf.ReadFrom(r)
 		if n > 0 && c.direction == "download" {
+			c.written.Add(n)
 			c.session.addTransferBytes(n)
 		}
 		return n, err

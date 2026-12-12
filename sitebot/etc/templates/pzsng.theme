@@ -321,9 +321,9 @@ announce.NEWDIR = "%b%c01{NEW:}%b %c14{[}%section_colored%c14{]} %c14{%subdir_pr
 
 announce.NEWDAY = "%b%c01{NEW DAY:}%b %c01{-}%section_colored%c01{- A new day has come!} %c%sec_c5{%date} %c01{has been created along with its symlink.}"
 
-announce.AUDIOINFO = "%b%c01{AUDIO-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{Get ready for some} %c%sec_c5{%genre} %c01{from} %c%sec_c5{%year} %c01{at} %c%sec_c5{%sample_rate}Hz %c01{in} %c%sec_c5{%channels} %c%sec_c5{%bitrate} %c01{(}%c%sec_c5{%bitrate_mode}%c01{).}"
+announce.AUDIOINFO = "%b%c10{AUDIO-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{Get ready for some} %c%sec_c5{%genre} %c01{from} %c%sec_c5{%year} %c01{at} %c%sec_c5{%sample_rate}Hz %c01{in} %c%sec_c5{%channels} %c%sec_c5{%bitrate} %c01{(}%c%sec_c5{%bitrate_mode}%c01{).}"
 
-announce.MEDIAINFO = "%b%c01{SAMPLE-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{- Video:} %c%sec_c5{%video_format} %c%sec_c5{%{width}}%c01{x}%c%sec_c5{%{height}} %c01{- Audio:} %c%sec_c5{%audio_format} %c%sec_c5{%channels} %c01{- Subs:} %c%sec_c5{%subtitle_format} %c01{- Duration:} %c%sec_c5{%duration}"
+announce.MEDIAINFO = "%b%c10{SAMPLE-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{- Video:} %c%sec_c5{%video_format} %c%sec_c5{%{width}}%c01{x}%c%sec_c5{%{height}} %c01{- Audio:} %c%sec_c5{%audio_format} %c%sec_c5{%channels} %c01{- Subs:} %c%sec_c5{%subtitle_format} %c01{- Duration:} %c%sec_c5{%duration}"
 announce.CUSTOM = "%message"
 announce.RELEASEGUARD = "%c04{RELEASEGUARD:} %c05{%message}"
 announce.SPACEARCHIVE = "%c14{[SPACE]:} %c09{[ARCHiViNG]} %c14{::} %c14{%relname} %c14{::} %c06{[}%c14{%size_mb} MB%c06{]} %c14{to} %c07{[}%c14{%destination_label}%c07{]}"
@@ -352,9 +352,9 @@ announce.NEWLEADER = "%b%c01{NEW LEADER:}%b %c14{[}%section_colored%c14{]} %c14{
 
 announce.HALFWAY = "%b%c01{HALFWAY:}%b %c14{[}%section_colored%c14{]} %c14{%subdir_prefix}%c14{%relname} %c01{- avg speed:} %b%c14{%t_avgspeed}%b %c01{- time left:} %b%c14{%t_timeleft}%b %c01{- leader:} %c%sec_c2{%leader_name} %c14{[}%b%c14{%{leader_mb}MB}%b%c01{/}%b%c14{%{leader_files}F}%b%c01{/}%b%c14{%{leader_pct}%}%b%c01{/}%b%c14{%leader_speed}%b%c01{] -} %b%c14{%t_filesleft}%b %c01{files left.}"
 
-announce.TVINFO = "%b%c01{TV-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{- Genre:} %c%sec_c5{%genre} %c01{- Type:} %c%sec_c5{%type} %c01{- Link:} %c%sec_c5{%link}\n%b%c01{TV-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{- Network:} %c%sec_c5{%network} %c01{- Rating:} %c%sec_c5{%rating} %c01{- Language:} %c%sec_c5{%language}"
+announce.TVINFO = "%b%c10{TV-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname}\n%b%c10{TV-INFO:}%b %c01{Genre:} %c%sec_c5{%genre} %c01{- Type:} %c%sec_c5{%type} %c01{- Network:} %c%sec_c5{%network}\n%b%c10{TV-INFO:}%b %c01{Rating:} %c%sec_c5{%rating} %c01{- Language:} %c%sec_c5{%language} %c01{- Link:} %c%sec_c5{%link}"
 
-announce.MOVIEINFO = "%b%c01{MOVIE-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{-} %c%sec_c5{%title} %c01{(}%c%sec_c5{%year}%c01{)} %c01{- Genre:} %c%sec_c5{%genre} %c01{-} %c%sec_c5{%rating}/10 %c01{(}%c%sec_c5{%votes} votes%c01{) - Metacritic:} %c%sec_c5{%metacritic} %c01{-} %c%sec_c5{%runtime} %c01{-} %c%sec_c5{%language}\n%b%c01{MOVIE-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{- Link:} %c%sec_c5{%link} %c01{- Director:} %c%sec_c4{%director} %c01{- Stars:} %c%sec_c4{%stars}"
+announce.MOVIEINFO = "%b%c10{MOVIE-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname}\n%b%c10{MOVIE-INFO:}%b %c%sec_c5{%title} %c01{(}%c%sec_c5{%year}%c01{) - Genre:} %c%sec_c5{%genre} %c01{-} %c%sec_c5{%rating}/10 %c01{(}%c%sec_c5{%votes} votes%c01{) - Metacritic:} %c%sec_c5{%metacritic} %c01{-} %c%sec_c5{%runtime} %c01{-} %c%sec_c5{%language}\n%b%c10{MOVIE-INFO:}%b %c01{Link:} %c%sec_c5{%link} %c01{- Director:} %c%sec_c4{%director} %c01{- Stars:} %c%sec_c4{%stars}"
 
 announce.COMPLETE = "%b%c01{COMPLETE:}%b %c14{[}%section_colored%c14{]} %c14{%subdir_prefix}%c14{%relname} %c01{by} %b%c14{%u_count}%b %c01{racers -} %b%c14{%t_mbytes}%b%c01{/}%b%c14{%t_files}%b%c01{/}%b%c14{%t_avgspeed}%b%c01{/}%b%c14{%t_duration}%b"
 
@@ -439,10 +439,10 @@ announce.TOPICCMD_DENIED = "%c02{TOPIC:} %c04{Staff command only.}"
 announce.TOPICCMD_USAGE = "%c02{TOPIC:} %c01{Usage:} %c05{!topic #channel topic text}"
 
 announce.NUKE = "%b%c04{NUKED:}%b %b{[%section_colored]} %b{%c14{%relname}}"
-announce.AUTONUKEWARN = "%b%c07{AUTONUKE:}%b %b%c07{%autonuke_reason}%b %b{[%section_colored]} %b{%c14{%relname}}"
-announce.AUTONUKEWARN_OWNER = "%b%c07{AUTONUKE:}%b Owner: %c%sec_c2{%owner}"
-announce.AUTONUKEWARN_AGE = "%b%c07{AUTONUKE:}%b Warned after %b{%warn_after}"
-announce.AUTONUKEWARN_DEADLINE = "%b%c07{AUTONUKE:}%b Nukes after %b{%nuke_after}"
+announce.AUTONUKEWARN = "%b%c04{AUTONUKE:}%b %b%c07{%autonuke_reason}%b %b{[%section_colored]} %b{%c14{%relname}}"
+announce.AUTONUKEWARN_OWNER = "%b%c04{AUTONUKE:}%b Owner: %c%sec_c2{%owner}"
+announce.AUTONUKEWARN_AGE = "%b%c04{AUTONUKE:}%b Warned after %b{%warn_after}"
+announce.AUTONUKEWARN_DEADLINE = "%b%c04{AUTONUKE:}%b Nukes after %b{%nuke_after}"
 announce.AUTONUKEDELETE = "%b%c04{AUTONUKE:}%b %b%c07{DELETE}%b %b{[%section_colored]} %b{%c14{%relname}}"
 announce.AUTONUKEDELETE_DETAIL = "%b%c04{AUTONUKE:}%b %c07{%delete_detail}"
 announce.NUKE_FACTOR = "%b%c04{NUKED:}%b Was nuked factor %b{%multiplier_label} by %c%sec_c2{%u_name}"

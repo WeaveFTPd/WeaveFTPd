@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -990,6 +991,11 @@ func saturatingCreditAdd(current, delta int64) int64 {
 // ratio credits. Free sections such as speedtest still count traffic, but do
 // not add upload credits or charge download credits.
 func (u *User) UpdateStatsWithCredits(bytes int64, isUpload bool, applyCredits bool) {
+	u.UpdateStatsWithUploadRatio(bytes, isUpload, applyCredits, nil)
+}
+
+// An optional section ratio changes credit gain, never the user's saved ratio.
+func (u *User) UpdateStatsWithUploadRatio(bytes int64, isUpload bool, applyCredits bool, uploadRatio *int) {
 	now := time.Now()
 	lock := userStatLock(u.Name)
 	lock.Lock()
@@ -1013,8 +1019,12 @@ func (u *User) UpdateStatsWithCredits(bytes int64, isUpload bool, applyCredits b
 		current.MonthUp.Files++
 		current.MonthUp.Bytes += bytes
 
-		if applyCredits && current.Ratio > 0 {
-			current.Credits = saturatingCreditAdd(current.Credits, saturatingCreditGain(bytes, current.Ratio))
+		ratio := current.Ratio
+		if uploadRatio != nil {
+			ratio = *uploadRatio
+		}
+		if applyCredits && ratio > 0 {
+			current.Credits = saturatingCreditAdd(current.Credits, saturatingCreditGain(bytes, ratio))
 		}
 	} else {
 		current.AllDn.Files++
@@ -1145,7 +1155,33 @@ func (u *User) IPAllowed(remoteIP string) bool {
 		if hostMask == "*" || hostMask == remoteIP {
 			return true
 		}
+		if _, network, err := net.ParseCIDR(hostMask); err == nil && network.Contains(net.ParseIP(remoteIP)) {
+			return true
+		}
 		if ok, _ := pathpkg.Match(hostMask, remoteIP); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Match ident and host in the same mask; never combine two different rules.
+func (u *User) IPAllowedWithIdent(remoteIP, ident string) bool {
+	for _, mask := range u.IPs {
+		identMask, hostMask, hasIdent := strings.Cut(strings.TrimSpace(mask), "@")
+		if !hasIdent {
+			hostMask = identMask
+			identMask = "*"
+		}
+		if identMask != "*" {
+			if ident == "" {
+				continue
+			}
+			if ok, _ := pathpkg.Match(identMask, ident); !ok {
+				continue
+			}
+		}
+		if (&User{IPs: []string{hostMask}}).IPAllowed(remoteIP) {
 			return true
 		}
 	}

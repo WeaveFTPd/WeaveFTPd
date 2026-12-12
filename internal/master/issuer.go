@@ -3,6 +3,8 @@ package master
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"weaveftpd/internal/protocol"
@@ -157,7 +159,7 @@ func IssueConnect(rs *RemoteSlave, ip string, port int, encrypted bool, sslClien
 	return index, rs.SendCommand(&protocol.AsyncCommand{
 		Index: index,
 		Name:  "connect",
-		Args:  []string{fmt.Sprintf("%s:%d", ip, port), fmt.Sprintf("%v", encrypted), fmt.Sprintf("%v", sslClientHandshake)},
+		Args:  []string{net.JoinHostPort(ip, strconv.Itoa(port)), fmt.Sprintf("%v", encrypted), fmt.Sprintf("%v", sslClientHandshake)},
 	})
 }
 

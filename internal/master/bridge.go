@@ -26,9 +26,11 @@ import (
 // Bridge implements core.MasterBridge by wrapping a SlaveManager.
 // It's the glue between the FTP command layer (core) and the slave management layer (master).
 type Bridge struct {
-	sm     *SlaveManager
-	raceDB *RaceDB
-	nukeDB *core.NukeHistoryDB
+	collectionMu sync.RWMutex
+	collections  core.ReleaseCollectionsConfig
+	sm           *SlaveManager
+	raceDB       *RaceDB
+	nukeDB       *core.NukeHistoryDB
 
 	cacheMu                sync.Mutex
 	readFileCache          map[string]cachedReadFileResult
@@ -452,6 +454,10 @@ var _ plugin.MasterBridge = (*Bridge)(nil)
 
 // ListDir returns directory entries from the master's VFS.
 func (b *Bridge) ListDir(dirPath string) []core.MasterFileEntry {
+	if entries, ok := b.collectionListing(dirPath); ok {
+		return entries
+	}
+	dirPath = b.resolveCollectionPath(dirPath)
 	started := time.Now()
 	defer func() { b.logListingDelay("list-directory", dirPath, time.Since(started), nil) }()
 	vfsFiles := b.sm.GetVFS().ListDirectory(dirPath)
@@ -475,6 +481,11 @@ func (b *Bridge) ListDir(dirPath string) []core.MasterFileEntry {
 		entries = append(entries, entry)
 	}
 	entries = append(entries, b.virtualNukeEntries(dirPath)...)
+	if cleanBridgePath(dirPath) == "/" {
+		for root := range b.collectionRoots() {
+			entries = append(entries, b.collectionDirectory(root))
+		}
+	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
@@ -848,6 +859,9 @@ func (b *Bridge) FindChildFoldMatch(parentPath string, candidates []string) (str
 // Here we bridge through the master since the client already connected to us.
 // A PRET-based optimization (redirect client to slave) can be added later.
 func (b *Bridge) UploadFile(filePath string, clientData net.Conn, owner, group string, position int64, transferType byte) (int64, uint32, int64, error) {
+	if b.IsReleaseCollectionPath(filePath) {
+		return 0, 0, 0, fmt.Errorf("release collections are read-only")
+	}
 	var slave *RemoteSlave
 	if position > 0 {
 		slave = b.sm.SelectSlaveForDownload(filePath)
@@ -1118,6 +1132,9 @@ func (b *Bridge) DownloadFileTracked(filePath string, clientData net.Conn, usern
 
 // DeleteFile deletes from all slaves and VFS.
 func (b *Bridge) DeleteFile(filePath string) error {
+	if b.IsReleaseCollectionPath(filePath) {
+		return fmt.Errorf("release collections are read-only")
+	}
 	b.clearPendingUpload(filePath)
 	vfsFile := b.sm.GetVFS().GetFile(filePath)
 	err := b.sm.DeleteFile(filePath)
@@ -1164,6 +1181,9 @@ func (b *Bridge) cleanupZipDizAfterDelete(filePath string) {
 
 // RenameFile renames on the owning slave and VFS.
 func (b *Bridge) RenameFile(from, toDir, toName string) error {
+	if b.IsReleaseCollectionPath(from) || b.IsReleaseCollectionPath(path.Join(toDir, toName)) {
+		return fmt.Errorf("release collections are read-only")
+	}
 	vfsFile := b.sm.GetVFS().GetFile(from)
 	toPath := filepath.Join(toDir, toName)
 	if target := b.sm.GetVFS().GetFile(toPath); target != nil && target.VirtualOnly {
@@ -1433,7 +1453,7 @@ func (b *Bridge) createDestDirsOnSlave(destSlave *RemoteSlave, file *VFSFile, fr
 	}
 	fromPrefix := strings.TrimRight(filepath.ToSlash(filepath.Clean(from)), "/") + "/"
 	toPrefix := strings.TrimRight(filepath.ToSlash(filepath.Clean(toPath)), "/") + "/"
-	for pathKey, vf := range b.sm.GetVFS().GetAllFiles() {
+	for pathKey, vf := range b.sm.GetVFS().SubtreeFiles(from) {
 		if vf == nil || !vf.IsDir {
 			continue
 		}
@@ -1472,7 +1492,7 @@ func (b *Bridge) collectRelocateFiles(file *VFSFile, from, toPath string) []relo
 
 	fromPrefix := strings.TrimRight(filepath.ToSlash(filepath.Clean(from)), "/") + "/"
 	toPrefix := strings.TrimRight(filepath.ToSlash(filepath.Clean(toPath)), "/") + "/"
-	for pathKey, vf := range b.sm.GetVFS().GetAllFiles() {
+	for pathKey, vf := range b.sm.GetVFS().SubtreeFiles(from) {
 		if vf == nil || vf.IsDir {
 			continue
 		}
@@ -1665,6 +1685,9 @@ func (b *Bridge) copyFileBetweenSlaves(sourceSlave, destSlave *RemoteSlave, from
 
 // MakeDir creates a directory on a selected slave and then records it in VFS.
 func (b *Bridge) MakeDir(dirPath, owner, group string) error {
+	if b.IsReleaseCollectionPath(dirPath) {
+		return fmt.Errorf("release collections are read-only")
+	}
 	var slave *RemoteSlave
 	if parent := b.sm.GetVFS().GetFile(path.Dir(dirPath)); parent != nil && strings.TrimSpace(parent.SlaveName) != "" {
 		slave = b.sm.GetSlave(parent.SlaveName)
@@ -1687,6 +1710,9 @@ func (b *Bridge) MakeDir(dirPath, owner, group string) error {
 }
 
 func (b *Bridge) MakeDirOnSlave(dirPath, owner, group, slaveName string) error {
+	if b.IsReleaseCollectionPath(dirPath) {
+		return fmt.Errorf("release collections are read-only")
+	}
 	if strings.TrimSpace(slaveName) == "" {
 		return b.MakeDir(dirPath, owner, group)
 	}
@@ -1792,6 +1818,10 @@ func (b *Bridge) GetFileSize(filePath string) int64 {
 }
 
 func (b *Bridge) GetPathEntry(filePath string) (core.MasterFileEntry, bool) {
+	if _, ok := b.collectionPaths()[cleanBridgePath(filePath)]; ok {
+		return b.collectionDirectory(filePath), true
+	}
+	filePath = b.resolveCollectionPath(filePath)
 	f := b.sm.GetVFS().GetFile(filePath)
 	if f == nil {
 		if pu, ok := b.pendingUploadForPath(filePath); ok {
@@ -1806,11 +1836,15 @@ func (b *Bridge) ResolvePath(filePath string) string {
 	if b == nil || b.sm == nil || b.sm.GetVFS() == nil {
 		return filepath.ToSlash(filepath.Clean(filePath))
 	}
-	return b.sm.GetVFS().ResolvePath(filePath)
+	return b.sm.GetVFS().ResolvePath(b.resolveCollectionPath(filePath))
 }
 
 // FileExists checks if a path exists in the VFS.
 func (b *Bridge) FileExists(filePath string) bool {
+	if _, ok := b.collectionPaths()[cleanBridgePath(filePath)]; ok {
+		return true
+	}
+	filePath = b.resolveCollectionPath(filePath)
 	if b.sm.GetVFS().FileExists(filePath) {
 		return true
 	}
@@ -2434,8 +2468,10 @@ func (b *Bridge) ClaimReleaseMetadataAnnouncement(dirPath, key string) bool {
 // GetVFSRaceStats returns race statistics for a directory,
 // counting ONLY files that are listed in the cached SFV data.
 func (b *Bridge) GetVFSRaceStats(dirPath string) ([]core.VFSRaceUser, []core.VFSRaceGroup, int64, int, int) {
-	cleanDirPath := filepath.Clean(dirPath)
-	excludeKeys := b.liveUploadingRaceKeysForDir(cleanDirPath)
+	if cache := b.sm.GetVFS().crcRaceSnapshot(dirPath); cache != nil {
+		return convertRaceStats(cache.Users, cache.Groups, cache.TotalBytes, cache.Present, cache.Total)
+	}
+	excludeKeys := b.liveUploadingRaceKeysForDir(filepath.Clean(dirPath))
 	users, groups, totalBytes, present, total := b.sm.GetVFS().GetRaceStatsFiltered(dirPath, excludeKeys)
 	return convertRaceStats(users, groups, totalBytes, present, total)
 }
@@ -2488,8 +2524,10 @@ func convertRaceStats(users []RaceUserStat, groups []RaceGroupStat, totalBytes i
 }
 
 func (b *Bridge) GetVFSRaceStatsFresh(dirPath string) ([]core.VFSRaceUser, []core.VFSRaceGroup, int64, int, int) {
-	cleanDirPath := filepath.Clean(dirPath)
-	excludeKeys := b.liveUploadingRaceKeysForDirFresh(cleanDirPath)
+	if cache := b.sm.GetVFS().crcRaceSnapshot(dirPath); cache != nil {
+		return convertRaceStats(cache.Users, cache.Groups, cache.TotalBytes, cache.Present, cache.Total)
+	}
+	excludeKeys := b.liveUploadingRaceKeysForDirFresh(filepath.Clean(dirPath))
 	users, groups, totalBytes, present, total := b.sm.GetVFS().GetRaceStatsFiltered(dirPath, excludeKeys)
 	return convertRaceStats(users, groups, totalBytes, present, total)
 }
@@ -2859,7 +2897,7 @@ func (b *Bridge) SlaveReceivePassthrough(filePath string, transferIdx int32, sla
 }
 
 // SlaveSendPassthrough tells a slave to send a file (client already connected directly).
-func (b *Bridge) SlaveSendPassthrough(filePath string, transferIdx int32, slaveName string, username, primaryGroup string, position int64, transferType byte) (uint32, int64, error) {
+func (b *Bridge) SlaveSendPassthrough(filePath string, transferIdx int32, slaveName string, username, primaryGroup string, position int64, transferType byte, onTransferred func(int64)) (uint32, int64, error) {
 	slave := b.sm.GetSlave(slaveName)
 	if slave == nil {
 		return 0, 0, fmt.Errorf("slave %s not found", slaveName)
@@ -2880,6 +2918,9 @@ func (b *Bridge) SlaveSendPassthrough(filePath string, transferIdx int32, slaveN
 	}
 
 	status, err := slave.WaitTransferStatus(transferIdx, 2*time.Hour)
+	if onTransferred != nil {
+		onTransferred(status.Transferred)
+	}
 	if err != nil {
 		b.reconcileUnavailableDownloadState(filePath, slave)
 		return 0, 0, err
@@ -2913,12 +2954,14 @@ func (b *Bridge) SlaveConnectAndReceive(filePath, remoteAddr, owner, group strin
 	defer slave.DecActiveTransfers()
 
 	// Parse remote address
-	parts := strings.SplitN(remoteAddr, ":", 2)
-	if len(parts) != 2 {
+	remoteIP, portText, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
 		return 0, 0, 0, fmt.Errorf("invalid remote address: %s", remoteAddr)
 	}
-	remoteIP := parts[0]
-	remotePort, _ := strconv.Atoi(parts[1])
+	remotePort, err := strconv.Atoi(portText)
+	if err != nil || remotePort < 1024 || remotePort > 65535 {
+		return 0, 0, 0, fmt.Errorf("invalid remote port")
+	}
 
 	// Tell slave to connect out to the remote address (with TLS for FXP)
 	// sslClientHandshake=false: slave acts as TLS SERVER (other site did CPSV, is TLS client)
@@ -2996,7 +3039,7 @@ func (b *Bridge) SlaveConnectAndReceive(filePath, remoteAddr, owner, group strin
 
 // SlaveConnectAndSend tells the owning slave to connect out to a remote address (PORT mode passthrough)
 // and send a file directly. The master only orchestrates the control flow.
-func (b *Bridge) SlaveConnectAndSend(filePath, remoteAddr, username, primaryGroup string, position int64, encrypted bool, sslClientMode bool, transferType byte, onReady core.TransferReadyFunc) (uint32, int64, error) {
+func (b *Bridge) SlaveConnectAndSend(filePath, remoteAddr, username, primaryGroup string, position int64, encrypted bool, sslClientMode bool, transferType byte, onReady core.TransferReadyFunc, onTransferred func(int64)) (uint32, int64, error) {
 	slave := b.selectSlaveForDownloadIncludingPending(filePath)
 	if slave == nil {
 		return 0, 0, fmt.Errorf("file not found on any available slave: %s", filePath)
@@ -3005,13 +3048,12 @@ func (b *Bridge) SlaveConnectAndSend(filePath, remoteAddr, username, primaryGrou
 	slave.IncActiveTransfers()
 	defer slave.DecActiveTransfers()
 
-	parts := strings.SplitN(remoteAddr, ":", 2)
-	if len(parts) != 2 {
+	remoteIP, portText, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
 		return 0, 0, fmt.Errorf("invalid remote address: %s", remoteAddr)
 	}
-	remoteIP := parts[0]
-	remotePort, err := strconv.Atoi(parts[1])
-	if err != nil {
+	remotePort, err := strconv.Atoi(portText)
+	if err != nil || remotePort < 1024 || remotePort > 65535 {
 		return 0, 0, fmt.Errorf("invalid remote address: %s", remoteAddr)
 	}
 
@@ -3045,6 +3087,9 @@ func (b *Bridge) SlaveConnectAndSend(filePath, remoteAddr, username, primaryGrou
 	}
 
 	status, err := slave.WaitTransferStatus(transferResp.Info.TransferIndex, 2*time.Hour)
+	if onTransferred != nil {
+		onTransferred(status.Transferred)
+	}
 	if err != nil {
 		b.reconcileUnavailableDownloadState(filePath, slave)
 		return 0, 0, err

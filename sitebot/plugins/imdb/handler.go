@@ -560,8 +560,8 @@ func (p *IMDBPlugin) doLookup(job imdbJob) {
 		}
 	}
 	if text == "" {
-		text = fmt.Sprintf("MOVIE-INFO: [%s] %s - %s (%s) - Genre: %s - Rating: %s/10 (%s votes) - Metacritic: %s - Runtime: %s - Country: %s - Language: %s\nMOVIE-INFO: [%s] %s - Link: %s - Director: %s - Stars: %s",
-			job.section, job.rel, m.PrimaryTitle, yr, genres, rating, votes, metacritic, runtime, country, language, job.section, job.rel, link, director, stars)
+		text = fmt.Sprintf("MOVIE-INFO: [%s] %s\nMOVIE-INFO: %s (%s) - Genre: %s - Rating: %s/10 (%s votes) - Metacritic: %s - Runtime: %s - Country: %s - Language: %s\nMOVIE-INFO: Link: %s - Director: %s - Stars: %s",
+			job.section, job.rel, m.PrimaryTitle, yr, genres, rating, votes, metacritic, runtime, country, language, link, director, stars)
 	}
 
 	if p.asyncEmit != nil {

@@ -520,6 +520,20 @@ func (vfs *VirtualFileSystem) collectSubtreePathsLocked(rootPath string) []strin
 	return out
 }
 
+// SubtreeFiles snapshots only the selected subtree, without following virtual links.
+func (vfs *VirtualFileSystem) SubtreeFiles(root string) map[string]*VFSFile {
+	vfs.mu.RLock()
+	defer vfs.mu.RUnlock()
+	out := make(map[string]*VFSFile)
+	for _, p := range vfs.collectSubtreePathsLocked(cleanVFSPath(root)) {
+		if f := vfs.files[p]; f != nil {
+			copy := *f
+			out[p] = &copy
+		}
+	}
+	return out
+}
+
 // resetProtectedDirsLocked keeps protected dirs marked seen and slave-agnostic so
 // a remerge never flags or purges them. Iterates the (small) protected set rather
 // than every file.
@@ -1071,7 +1085,7 @@ func isWeakMetadataValue(value string) bool {
 		return true
 	case len(value) == 4 && strings.EqualFold(value, "root"):
 		return true
-	case len(value) == 6 && strings.EqualFold(value, "weaveftpd"):
+	case strings.EqualFold(value, "weaveftpd"):
 		return true
 	default:
 		return false
@@ -1719,6 +1733,40 @@ func (vfs *VirtualFileSystem) GetRaceStats(dirPath string) (users []RaceUserStat
 	return vfs.GetRaceStatsFiltered(dirPath, nil)
 }
 
+// crcRaceSnapshot returns an atomic SFV snapshot only when CRC verification is
+// sufficient. Unknown CRCs require a live-transfer exclusion snapshot instead.
+func (vfs *VirtualFileSystem) crcRaceSnapshot(dirPath string) *VFSRaceCache {
+	dirPath = cleanVFSPath(dirPath)
+	vfs.mu.RLock()
+	meta := vfs.dirMeta[dirPath]
+	if !vfs.sfvMetaValidLocked(dirPath, meta) || len(meta.SFVEntries) == 0 {
+		vfs.mu.RUnlock()
+		return nil
+	}
+	for _, crc := range meta.SFVEntries {
+		if crc == 0 {
+			vfs.mu.RUnlock()
+			return nil
+		}
+	}
+	cache := vfs.cachedRaceStateLocked(dirPath)
+	if cache != nil {
+		result := cloneRaceCache(cache)
+		vfs.mu.RUnlock()
+		return result
+	}
+	version := vfs.persistVersion
+	cache = vfs.computeRaceStateFilteredLocked(dirPath, nil)
+	result := cloneRaceCache(cache)
+	vfs.mu.RUnlock()
+	vfs.mu.Lock()
+	if meta := vfs.dirMeta[dirPath]; vfs.persistVersion == version && meta != nil && meta.raceCache == nil && vfs.sfvMetaValidLocked(dirPath, meta) {
+		meta.raceCache = cloneRaceCache(cache)
+	}
+	vfs.mu.Unlock()
+	return result
+}
+
 // GetRaceStatsFiltered computes race stats directly from VFS state.
 func (vfs *VirtualFileSystem) GetRaceStatsFiltered(dirPath string, excludeKeys map[string]bool) (users []RaceUserStat, groups []RaceGroupStat, totalBytes int64, present int, total int) {
 	dirPath = cleanVFSPath(dirPath)
@@ -2217,6 +2265,9 @@ func (vfs *VirtualFileSystem) computeRaceStateFilteredLocked(dirPath string, exc
 		// completeness flaps false at the instant the last file lands -- which would
 		// lose the COMPLETE announce -- and a duplicate re-upload of an already-good
 		// file would wrongly un-complete the release.
+		if expectedCRC == 0 && excludeKeys[key] {
+			continue
+		}
 		cache.Present++
 		cache.TotalBytes += f.Size
 

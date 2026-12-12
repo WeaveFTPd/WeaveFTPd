@@ -32,19 +32,27 @@ func parsePortTarget(arg string) (net.IP, int, error) {
 	if ip == nil {
 		return nil, 0, fmt.Errorf("syntax")
 	}
-	return ip, p1*256 + p2, nil
+	port := p1*256 + p2
+	if port < 1024 {
+		return nil, 0, fmt.Errorf("privileged data port is not allowed")
+	}
+	return ip, port, nil
 }
 
 func shouldRejectPortTarget(controlIP, dataIP net.IP) bool {
 	if controlIP == nil || dataIP == nil {
 		return false
 	}
-	control4 := controlIP.To4()
-	data4 := dataIP.To4()
-	if control4 == nil || data4 == nil {
-		return false
+	if dataIP.IsUnspecified() || dataIP.IsMulticast() {
+		return true
 	}
-	return data4.IsPrivate() && !control4.IsPrivate()
+	if dataIP.IsLoopback() && !controlIP.IsLoopback() {
+		return true
+	}
+	if dataIP.IsLinkLocalUnicast() && !controlIP.IsLinkLocalUnicast() {
+		return true
+	}
+	return dataIP.IsPrivate() && !controlIP.IsPrivate()
 }
 
 func portTargetWarnings(controlIP, dataIP net.IP) []string {

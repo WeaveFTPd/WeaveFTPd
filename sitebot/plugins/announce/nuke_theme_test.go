@@ -26,7 +26,7 @@ func TestNukeThemesReadableAndPreserveDetails(t *testing.T) {
 			}{
 				{event.EventNuke, "04", []string{"[TV-DE]", "Example.Release-GRP", "NUKEBOT", "x3", "missing.files", "Alice (123MB), Bob (45MB)"}},
 				{event.EventUnnuke, "03", []string{"[TV-DE]", "Example.Release-GRP", "NUKEBOT"}},
-				{event.EventAutonukeWarn, "07", []string{"AUTONUKE: INCOMPLETE", "[TV-DE]", "Example.Release-GRP", "Alice", "60 minutes", "240 minutes"}},
+				{event.EventAutonukeWarn, "04", []string{"AUTONUKE: INCOMPLETE", "[TV-DE]", "Example.Release-GRP", "Alice", "60 minutes", "240 minutes"}},
 				{event.EventAutonukeDelete, "04", []string{"DELETE", "[TV-DE]", "Example.Release-GRP", "missing.files"}},
 			} {
 				t.Run(string(tc.kind), func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestAutonukeBlocksAllReasons(t *testing.T) {
 				t.Errorf("reason not orange: %q", lines[0])
 			}
 			for i, label := range []string{"AUTONUKE:", "Owner:", "Warned after", "Nukes after"} {
-				if !strings.HasPrefix(lines[i], "\x02\x0307AUTONUKE:\x03\x02") || !strings.Contains(lines[i], label) || strings.Count(lines[i], "\x02")%2 != 0 {
+				if !strings.HasPrefix(lines[i], "\x02\x0304AUTONUKE:\x03\x02") || !strings.Contains(lines[i], label) || strings.Count(lines[i], "\x02")%2 != 0 {
 					t.Errorf("bad warning line: %q", lines[i])
 				}
 			}

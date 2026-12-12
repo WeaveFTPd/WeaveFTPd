@@ -626,6 +626,10 @@ func (r *RaceDB) ScrubReleaseRaceMetadata(dirPath, owner, group string) error {
 }
 
 func (r *RaceDB) Reconcile(vfs *VirtualFileSystem) error {
+	// An empty/unloaded VFS is not evidence that every stored release vanished.
+	if vfs == nil || vfs.Count() <= 1 { // A fresh VFS contains only its synthetic root.
+		return nil
+	}
 	releaseRows, err := r.db.Query(`SELECT path FROM releases`)
 	if err != nil {
 		return err

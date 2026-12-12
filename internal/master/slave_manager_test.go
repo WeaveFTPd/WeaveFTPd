@@ -211,8 +211,8 @@ func TestProcessRemergePrunesGhostChildrenPerScannedDirectory(t *testing.T) {
 
 	sm.vfs.AddFile("/X265", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
 	sm.vfs.AddFile("/X265/keep", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
-	sm.vfs.AddFile("/X265/ghost", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL"})
-	sm.vfs.AddFile("/X265/ghost/file.r00", VFSFile{Size: 100, Seen: true, SlaveName: "LOCAL"})
+	sm.vfs.AddFile("/X265/ghost", VFSFile{IsDir: true, Seen: true, SlaveName: "LOCAL", LastModified: time.Now().Add(-time.Hour).Unix()})
+	sm.vfs.AddFile("/X265/ghost/file.r00", VFSFile{Size: 100, Seen: true, SlaveName: "LOCAL", LastModified: time.Now().Add(-time.Hour).Unix()})
 
 	sm.ProcessRemerge(rs, &protocol.AsyncResponseRemerge{
 		Path:          "/X265",

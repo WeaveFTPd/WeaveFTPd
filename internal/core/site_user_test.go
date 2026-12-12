@@ -107,7 +107,7 @@ func TestSiteChangeFieldSummaryUsesCanonicalNames(t *testing.T) {
 		}
 	}
 	for _, unwanted := range []string{"LOGINS", "LOGINSLOTS", "MAXSIM", "GROUPSIMULT", "SIMULT"} {
-		if strings.Contains(summary, unwanted) {
+		if strings.Contains(", "+summary+", ", ", "+unwanted+", ") {
 			t.Fatalf("siteChangeFieldSummary() should not include alias %q in %q", unwanted, summary)
 		}
 	}

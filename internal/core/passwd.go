@@ -222,11 +222,11 @@ func UpgradeLegacyPasswordHash(username, plaintext, currentHash, path string) (b
 }
 
 // LoadGroupFile reads standard /etc/group file (groupname:desc:gid:slots)
-func LoadGroupFile(path string) map[string]int {
+func readGroupFile(path string) (map[string]int, error) {
 	groupMap := make(map[string]int)
 	file, err := os.Open(path)
 	if err != nil {
-		return groupMap
+		return groupMap, err
 	}
 	defer file.Close()
 
@@ -245,7 +245,7 @@ func LoadGroupFile(path string) map[string]int {
 			groupMap[groupName] = gid
 		}
 	}
-	return groupMap
+	return groupMap, scanner.Err()
 }
 
 // AddGroupToFile appends a group to /etc/group file
