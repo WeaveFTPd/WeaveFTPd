@@ -206,6 +206,10 @@ func (p *Plugin) show(evt *event.Event) []plugin.Output {
 			}, fmt.Sprintf("DF: %-12s %8s free / %8s total (%5.1f%% free)", group.Name, humanBytes(freeBytes), humanBytes(totalBytes), percentFree(freeBytes, totalBytes))))
 		}
 	}
+	if !p.showSlaveLines && p.showNamedGroups && len(p.groups) > 0 {
+		// In grouped-only views TOTAL covers the displayed disks, not hidden roots.
+		totalFree, totalCap = aggregateGroupTotal(statuses, p.groups)
+	}
 	if p.showTotal && filter == "" && totalCap > 0 && (len(lines) > 1 || (!p.showSlaveLines && !p.showNamedGroups)) {
 		vars := map[string]string{
 			"slave":       "TOTAL",
@@ -433,6 +437,28 @@ func cleanRootPath(p string) string {
 		p = strings.TrimRight(p, "/")
 	}
 	return p
+}
+
+func aggregateGroupTotal(statuses []diskStatus, groups []namedGroup) (int64, int64) {
+	var freeBytes, totalBytes int64
+	for _, st := range statuses {
+		seen := make(map[string]bool)
+		for _, root := range st.Roots {
+			key := cleanRootPath(root.Path)
+			if seen[key] {
+				continue
+			}
+			for _, group := range groups {
+				if rootMatchesGroup(root, group) {
+					seen[key] = true
+					freeBytes += root.Free
+					totalBytes += root.Total
+					break
+				}
+			}
+		}
+	}
+	return freeBytes, totalBytes
 }
 
 func aggregateNamedGroup(statuses []diskStatus, group namedGroup) (int64, int64, bool) {
