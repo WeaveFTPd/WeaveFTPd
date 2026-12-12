@@ -203,7 +203,7 @@ type MasterBridge interface {
 	SlaveConnectAndReceive(filePath, remoteAddr, owner, group string, position int64, encrypted bool, sslClientMode bool, transferType byte, onReady TransferReadyFunc) (int64, uint32, int64, error)
 
 	// Passthrough PORT: tell the owning slave to connect out to remote address and send file.
-	SlaveConnectAndSend(filePath, remoteAddr, username, primaryGroup string, position int64, encrypted bool, sslClientMode bool, transferType byte, onReady TransferReadyFunc) (uint32, int64, error)
+	SlaveConnectAndSend(filePath, remoteAddr, username, primaryGroup string, position int64, encrypted bool, sslClientMode bool, transferType byte, onReady TransferReadyFunc, onTransferred func(int64)) (uint32, int64, error)
 
 	// Passthrough: ask a slave to listen and return its IP:port + transfer index.
 	// sslClientMode selects the TLS role for secure FXP passive sockets.
@@ -217,22 +217,23 @@ type MasterBridge interface {
 	SlaveReceivePassthrough(filePath string, transferIdx int32, slaveName string, owner, group string, position int64, transferType byte) (int64, uint32, int64, error)
 
 	// Passthrough: tell slave to send a file, wait for completion.
-	SlaveSendPassthrough(filePath string, transferIdx int32, slaveName string, username, primaryGroup string, position int64, transferType byte) (checksum uint32, elapsedMs int64, err error)
+	SlaveSendPassthrough(filePath string, transferIdx int32, slaveName string, username, primaryGroup string, position int64, transferType byte, onTransferred func(int64)) (checksum uint32, elapsedMs int64, err error)
 }
 
 // MasterFileEntry is a file/dir entry returned by MasterBridge.ListDir.
 type MasterFileEntry struct {
-	Name       string
-	Size       int64
-	IsDir      bool
-	IsSymlink  bool
-	LinkTarget string
-	Mode       uint32
-	ModTime    int64
-	Owner      string
-	Group      string
-	Slave      string
-	XferTime   int64
+	Name           string
+	Size           int64
+	IsDir          bool
+	IsSymlink      bool
+	LinkTarget     string
+	CollectionLink bool
+	Mode           uint32
+	ModTime        int64
+	Owner          string
+	Group          string
+	Slave          string
+	XferTime       int64
 }
 
 // VFSSearchResult is one SITE SEARCH directory result from the master's VFS.

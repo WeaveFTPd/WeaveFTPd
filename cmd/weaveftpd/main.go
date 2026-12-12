@@ -247,6 +247,7 @@ func main() {
 		// Create Bridge (implements core.MasterBridge) and inject into config
 		// so the FTP session can route STOR/RETR/LIST/DELE to slaves
 		bridge := master.NewBridge(sm)
+		bridge.SetReleaseCollections(cfg.ReleaseCollections)
 		cfg.MasterManager = bridge
 		masterBridge = bridge
 
@@ -258,6 +259,9 @@ func main() {
 	// routing policies after config is reloaded.
 	if sm != nil {
 		cfg.RehashHook = func(c *core.Config) {
+			if bridge, ok := c.MasterManager.(*master.Bridge); ok {
+				bridge.SetReleaseCollections(c.ReleaseCollections)
+			}
 			policies := slavePoliciesFromConfig(c.Slaves)
 			sm.SetSlavePolicies(policies)
 			sm.SetBootstrapDirs(configuredBootstrapDirs(c))
@@ -527,11 +531,26 @@ func main() {
 
 	// Accept FTP clients
 	go func() {
+		delay := time.Duration(0)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				if delay == 0 {
+					delay = 5 * time.Millisecond
+				} else {
+					delay *= 2
+				}
+				if delay > time.Second {
+					delay = time.Second
+				}
+				log.Printf("[ACCEPT] %v; retrying in %v", err, delay)
+				time.Sleep(delay)
 				continue
 			}
+			delay = 0
 			// Disable Nagle on the control channel. Without this, small FTP
 			// responses (150/226/227) interact with the client's delayed ACKs and
 			// stall for hundreds of ms each, which compounds across a single

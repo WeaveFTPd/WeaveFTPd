@@ -117,7 +117,6 @@ type releaseUploadPipelineInput struct {
 type releaseUploadPipelineState struct {
 	SFVUpload        bool
 	SFVEntries       map[string]uint32
-	HadAudioInfo     bool
 	HadMediaInfo     bool
 	AudioFields      map[string]string
 	MediaFields      map[string]string
@@ -1165,8 +1164,7 @@ func finalizeReleaseUpload(s *Session, bridge MasterBridge, in releaseUploadPipe
 	}
 
 	if s.User != nil && in.TransferredBytes > 0 {
-		isSpeedtest := isSpeedtestPath(in.FilePath)
-		s.User.UpdateStatsWithCredits(in.TransferredBytes, true, !isSpeedtest)
+		s.accountUpload(in.FilePath, in.TransferredBytes)
 	}
 
 	return true
@@ -1206,7 +1204,6 @@ func buildReleaseUploadPipelineState(s *Session, bridge MasterBridge, in release
 	if path.Clean(in.MediaInfoDir) != path.Clean(in.UploadDir) {
 		mediaInfoFields = bridge.GetDirMediaInfo(in.MediaInfoDir)
 	}
-	state.HadAudioInfo = zipscript.AudioInfoLooksUsable(uploadMediaInfo)
 	state.HadMediaInfo = releaseMediaInfoLooksUsable(mediaInfoFields)
 
 	audioFields, err := applyAudioZipscriptChecksForDirWithCached(s, bridge, in.UploadDir, in.FilePath, in.FileName, uploadMediaInfo)
@@ -1291,7 +1288,7 @@ func computeReleaseRaceSnapshot(s *Session, bridge MasterBridge, in releaseUploa
 
 func emitReleaseUploadMetadata(s *Session, bridge MasterBridge, in releaseUploadPipelineInput, state releaseUploadPipelineState) {
 	if state.AudioFields != nil {
-		emitSTORSitebotAudioInfo(s, bridge, in.UploadDir, in.FilePath, in.FileName, in.TransferredBytes, in.SpeedMB, cloneStringMap(state.AudioFields), state.HadAudioInfo)
+		emitSTORSitebotAudioInfo(s, bridge, in.UploadDir, in.FilePath, in.FileName, in.TransferredBytes, in.SpeedMB, cloneStringMap(state.AudioFields))
 	}
 	emitSTORSitebotMediaInfo(s, in.MediaInfoDir, in.FilePath, in.FileName, in.TransferredBytes, in.SpeedMB, state.MediaFields, state.HadMediaInfo)
 }
@@ -1527,10 +1524,12 @@ func storReleaseMediaDir(uploadDir, filePath string) string {
 	return cleanDir
 }
 
-func emitSTORSitebotAudioInfo(s *Session, bridge MasterBridge, dirPath, filePath, fileName string, size int64, speedMB float64, fields map[string]string, hadAudioInfo bool) {
-	if hadAudioInfo || s == nil || bridge == nil || !zipscript.AudioInfoLooksUsable(fields) || !zipscript.ShowAudioInfoOnSTORForDir(s.Config.Zipscript, dirPath, fields) {
+func emitSTORSitebotAudioInfo(s *Session, bridge MasterBridge, dirPath, filePath, fileName string, size int64, speedMB float64, fields map[string]string) {
+	if s == nil || s.Config == nil || bridge == nil || !zipscript.AudioInfoLooksUsable(fields) || !zipscript.ShowAudioInfoOnSTORForDir(s.Config.Zipscript, dirPath, fields) {
 		return
 	}
+	// CWD probing can cache metadata without announcing it. Only the atomic
+	// release announcement claim determines whether AUDIOINFO was already sent.
 	if !bridge.ClaimReleaseMetadataAnnouncement(dirPath, "audioinfo") {
 		return
 	}
@@ -1543,7 +1542,7 @@ func emitOrPrimeReleaseAudioInfo(s *Session, bridge MasterBridge, dirPath string
 	}
 	fields := bridge.GetDirMediaInfo(dirPath)
 	if zipscript.AudioInfoLooksUsable(fields) && zipscript.ShowAudioInfoOnSTORForDir(s.Config.Zipscript, dirPath, fields) {
-		emitSTORSitebotAudioInfo(s, bridge, dirPath, dirPath, path.Base(dirPath), 0, 0, fields, false)
+		emitSTORSitebotAudioInfo(s, bridge, dirPath, dirPath, path.Base(dirPath), 0, 0, fields)
 		return
 	}
 
@@ -1567,7 +1566,7 @@ func emitOrPrimeReleaseAudioInfo(s *Session, bridge MasterBridge, dirPath string
 			}
 			return
 		}
-		emitSTORSitebotAudioInfo(s, bridge, dirPath, filePath, entry.Name, entry.Size, 0, fields, false)
+		emitSTORSitebotAudioInfo(s, bridge, dirPath, filePath, entry.Name, entry.Size, 0, fields)
 		return
 	}
 }

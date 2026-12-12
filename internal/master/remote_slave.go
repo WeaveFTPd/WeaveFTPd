@@ -25,13 +25,15 @@ type RemoteSlave struct {
 	onOffline func(name string)
 
 	// Async index pool ( / _indexWithCommands)
-	nextCmdIndex   atomic.Uint64
-	pendingCmds    sync.Map // index (string) -> chan interface{}
-	earlyResponses sync.Map // index (string) -> interface{}
-	commandNotify  chan struct{}
-	remergeQueue   chan *protocol.AsyncResponseRemerge
-	remergeDrained chan struct{}
-	remergeStop    chan struct{} // closed on SetOffline to stop runRemergeQueue without racing enqueueRemerge's send
+	nextCmdIndex    atomic.Uint64
+	responseMu      sync.Mutex // makes waiter registration and early-response delivery atomic
+	responsesClosed bool
+	pendingCmds     sync.Map // index (string) -> chan interface{}
+	earlyResponses  sync.Map // index (string) -> interface{}
+	commandNotify   chan struct{}
+	remergeQueue    chan *protocol.AsyncResponseRemerge
+	remergeDrained  chan struct{}
+	remergeStop     chan struct{} // closed on SetOffline to stop runRemergeQueue without racing enqueueRemerge's send
 
 	// State
 	online            atomic.Bool
@@ -238,6 +240,11 @@ func (rs *RemoteSlave) FetchResponse(index string, timeout time.Duration) (inter
 
 	// Create a channel for this index
 	ch := make(chan interface{}, 1)
+	rs.responseMu.Lock()
+	if rs.responsesClosed {
+		rs.responseMu.Unlock()
+		return nil, fmt.Errorf("connection closed during request")
+	}
 	rs.pendingCmds.Store(index, ch)
 	if resp, ok := rs.earlyResponses.LoadAndDelete(index); ok {
 		select {
@@ -245,8 +252,11 @@ func (rs *RemoteSlave) FetchResponse(index string, timeout time.Duration) (inter
 		default:
 		}
 	}
+	rs.responseMu.Unlock()
 	defer func() {
+		rs.responseMu.Lock()
 		rs.pendingCmds.Delete(index)
+		rs.responseMu.Unlock()
 	}()
 
 	timer := time.NewTimer(timeout)
@@ -522,6 +532,11 @@ func (rs *RemoteSlave) WaitForRemergeDrain(timeout time.Duration) error {
 
 // routeResponse delivers a response to the goroutine waiting for it via FetchResponse.
 func (rs *RemoteSlave) routeResponse(index string, obj interface{}) {
+	rs.responseMu.Lock()
+	defer rs.responseMu.Unlock()
+	if rs.responsesClosed {
+		return
+	}
 	if val, ok := rs.pendingCmds.Load(index); ok {
 		ch := val.(chan interface{})
 		select {
@@ -544,6 +559,19 @@ func (rs *RemoteSlave) SetOffline(reason string) {
 		return // already offline
 	}
 
+	// Close registration before notifying waiters, including concurrent new callers.
+	rs.responseMu.Lock()
+	rs.responsesClosed = true
+	rs.pendingCmds.Range(func(_, value interface{}) bool {
+		select {
+		case value.(chan interface{}) <- nil:
+		default:
+		}
+		return true
+	})
+	rs.earlyResponses.Clear()
+	rs.responseMu.Unlock()
+
 	log.Printf("[Master] Slave %s going offline: %s", rs.name, reason)
 	rs.available.Store(false)
 	rs.clearActiveRemerge("")
@@ -558,20 +586,6 @@ func (rs *RemoteSlave) SetOffline(reason string) {
 		rs.onOffline(rs.name)
 	}
 
-	// [Added] Instantly unblocks any FetchResponse calls waiting for data from this dead slave.
-	// A nil send (not a close) is used deliberately: routeResponse can still be delivering a
-	// late response to this same channel from the Run() read-loop goroutine concurrently with
-	// this shutdown path, and sending on a closed channel panics regardless of select/default,
-	// crashing the whole daemon. FetchResponse already treats a nil resp as "connection closed".
-	rs.pendingCmds.Range(func(key, value interface{}) bool {
-		if ch, ok := value.(chan interface{}); ok {
-			select {
-			case ch <- nil:
-			default:
-			}
-		}
-		return true
-	})
 	select {
 	case rs.remergeDrained <- struct{}{}:
 	default:
@@ -617,6 +631,7 @@ func (rs *RemoteSlave) clearTransferDone(idx int32) {
 }
 
 func (rs *RemoteSlave) WaitTransferStatus(idx int32, timeout time.Duration) (protocol.TransferStatus, error) {
+	var lastStatus protocol.TransferStatus
 	doneCh := rs.transferDoneChan(idx)
 	defer rs.clearTransferDone(idx)
 
@@ -633,6 +648,7 @@ func (rs *RemoteSlave) WaitTransferStatus(idx int32, timeout time.Duration) (pro
 		}
 		if val, ok := rs.transfers.Load(idx); ok {
 			rt := val.(*RemoteTransfer)
+			lastStatus = rt.GetStatus()
 			if rt.IsFinished() {
 				status := rt.GetStatus()
 				rs.transfers.Delete(idx)
@@ -640,7 +656,7 @@ func (rs *RemoteSlave) WaitTransferStatus(idx int32, timeout time.Duration) (pro
 			}
 		}
 		if !rs.IsOnline() {
-			return protocol.TransferStatus{}, fmt.Errorf("slave %s went offline during transfer %d", rs.name, idx)
+			return lastStatus, fmt.Errorf("slave %s went offline during transfer %d", rs.name, idx)
 		}
 
 		select {
@@ -649,7 +665,7 @@ func (rs *RemoteSlave) WaitTransferStatus(idx int32, timeout time.Duration) (pro
 		case <-safety.C:
 			// periodic re-check (offline / missed signal)
 		case <-deadline.C:
-			return protocol.TransferStatus{}, fmt.Errorf("timeout waiting for transfer %d from slave %s", idx, rs.name)
+			return lastStatus, fmt.Errorf("timeout waiting for transfer %d from slave %s", idx, rs.name)
 		}
 	}
 }

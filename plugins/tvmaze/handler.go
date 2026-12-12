@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"weaveftpd/internal/metadatacache"
 	"weaveftpd/internal/plugin"
 )
 
@@ -35,12 +36,14 @@ type Handler struct {
 	version  string
 	proxy    string
 
-	client   *http.Client
-	jobs     chan job
-	seen     map[string]bool
-	seenMu   sync.Mutex
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	client      *http.Client
+	lookupCache metadatacache.Cache[*tvmShow]
+	jobs        chan job
+	seen        map[string]bool
+	pending     map[string]bool
+	seenMu      sync.Mutex
+	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 type job struct {
@@ -52,10 +55,11 @@ type job struct {
 // New returns an uninitialised Handler. Init() wires it up.
 func New() *Handler {
 	return &Handler{
-		client: &http.Client{Timeout: 10 * time.Second},
-		jobs:   make(chan job, 128),
-		seen:   make(map[string]bool),
-		stopCh: make(chan struct{}),
+		client:  &http.Client{Timeout: 10 * time.Second},
+		jobs:    make(chan job, 128),
+		seen:    make(map[string]bool),
+		pending: make(map[string]bool),
+		stopCh:  make(chan struct{}),
 	}
 }
 
@@ -119,14 +123,14 @@ func (h *Handler) OnEvent(evt *plugin.Event) error {
 
 	// Dedupe by path — avoids double-lookup if the same dir is re-created.
 	h.seenMu.Lock()
-	if h.seen[evt.Path] {
+	if h.seen[evt.Path] || h.pending[evt.Path] {
 		h.seenMu.Unlock()
 		return nil
 	}
-	h.seen[evt.Path] = true
-	if len(h.seen) > 2000 {
-		h.seen = make(map[string]bool)
+	if h.pending == nil {
+		h.pending = make(map[string]bool)
 	}
+	h.pending[evt.Path] = true
 	h.seenMu.Unlock()
 
 	log.Printf("[TVMAZE] queued lookup for %s", evt.Filename)
@@ -134,6 +138,7 @@ func (h *Handler) OnEvent(evt *plugin.Event) error {
 	select {
 	case h.jobs <- job{dirPath: evt.Path, relname: evt.Filename, section: evt.Section}:
 	default:
+		h.finishJob(evt.Path, false)
 		log.Printf("[TVMAZE] job queue full, dropping %s", evt.Filename)
 	}
 	return nil
@@ -152,7 +157,7 @@ func (h *Handler) worker() {
 		case <-h.stopCh:
 			return
 		case j := <-h.jobs:
-			h.doLookup(j)
+			h.runJob(j)
 		}
 	}
 }
@@ -207,18 +212,18 @@ type tvmSearchResult struct {
 	Show  tvmShow `json:"show"`
 }
 
-func (h *Handler) doLookup(j job) {
+func (h *Handler) doLookup(j job) bool {
 	title, yearHint, season, episode := parseTVNameWithYear(j.relname)
 	if title == "" {
 		log.Printf("[TVMAZE] parseTVName returned empty title for %s, skipping", j.relname)
-		return
+		return false
 	}
 	log.Printf("[TVMAZE] lookup %s (title=%q season=%d episode=%d)", j.relname, title, season, episode)
 
 	show, err := h.lookupShow(title, yearHint)
 	if err != nil {
 		log.Printf("[TVMAZE] search %q failed: %v", title, err)
-		return
+		return false
 	}
 
 	if show.ID > 0 {
@@ -244,12 +249,17 @@ func (h *Handler) doLookup(j job) {
 	filePath := path.Join(j.dirPath, ".tvmaze")
 	if err := h.svc.Bridge.WriteFile(filePath, []byte(content)); err != nil {
 		log.Printf("[TVMAZE] WriteFile %s failed: %v", filePath, err)
-		return
+		return false
 	}
 	log.Printf("[TVMAZE] Wrote .tvmaze for %s", j.relname)
+	return true
 }
 
 func (h *Handler) lookupShow(title string, yearHint int) (*tvmShow, error) {
+	return h.lookupCache.Get(fmt.Sprintf("%s|%d", strings.ToLower(title), yearHint), func() (*tvmShow, error) { return h.lookupShowUncached(title, yearHint) })
+}
+
+func (h *Handler) lookupShowUncached(title string, yearHint int) (*tvmShow, error) {
 	var lastErr error
 	for _, query := range tvmazeLookupQueries(title) {
 		show, err := h.searchShow(query, yearHint)

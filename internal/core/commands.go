@@ -55,25 +55,32 @@ func startReleaseRaceWindow(bridge MasterBridge, dirPath string, startMs int64) 
 
 // processCommand handles the core RFC 959 FTP and FXP commands.
 func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Config) bool {
+	if s.epsvOnly && (cmd == "PASV" || cmd == "CPSV" || cmd == "PORT" || cmd == "EPRT") {
+		fmt.Fprint(s.Conn, "501 EPSV ALL is active; use EPSV.\r\n")
+		return false
+	}
+	if guard, ok := s.MasterManager.(interface{ IsReleaseCollectionPath(string) bool }); ok {
+		switch cmd {
+		case "STOR", "APPE", "MKD", "XMKD", "RMD", "XRMD", "DELE", "RNFR", "RNTO":
+			target := s.CurrentDir
+			if len(args) > 0 {
+				target = resolveSessionPath(s.CurrentDir, strings.Join(args, " "))
+			}
+			if guard.IsReleaseCollectionPath(target) {
+				fmt.Fprint(s.Conn, "550 Release collections are read-only; use the original release path.\r\n")
+				return false
+			}
+		}
+	}
 	switch cmd {
 	case "FEAT":
-		fmt.Fprintf(s.Conn, "211- Extensions supported:\r\n")
+		var features strings.Builder
+		features.WriteString("211- Extensions supported:\r\n")
 		if s.Config != nil && s.Config.TLSEnabled {
-			fmt.Fprintf(s.Conn, " AUTH TLS\r\n")
-			fmt.Fprintf(s.Conn, " PBSZ\r\n")
-			fmt.Fprintf(s.Conn, " PROT\r\n")
-			fmt.Fprintf(s.Conn, " SSCN\r\n")
-			fmt.Fprintf(s.Conn, " CPSV\r\n")
+			features.WriteString(" AUTH TLS\r\n PBSZ\r\n PROT\r\n SSCN\r\n CPSV\r\n")
 		}
-		fmt.Fprintf(s.Conn, " SIZE\r\n")
-		fmt.Fprintf(s.Conn, " MDTM\r\n")
-		fmt.Fprintf(s.Conn, " MLSD\r\n")
-		fmt.Fprintf(s.Conn, " MLST Type*;Size*;Modify*;Perm*;\r\n")
-		fmt.Fprintf(s.Conn, " REST STREAM\r\n")
-		fmt.Fprintf(s.Conn, " PRET\r\n")
-		fmt.Fprintf(s.Conn, " SITE\r\n")
-		fmt.Fprintf(s.Conn, " UTF8\r\n")
-		fmt.Fprintf(s.Conn, "211 End\r\n")
+		features.WriteString(" SIZE\r\n MDTM\r\n MLSD\r\n MLST Type*;Size*;Modify*;Perm*;\r\n REST STREAM\r\n PRET\r\n SITE\r\n UTF8\r\n EPSV\r\n EPRT\r\n211 End\r\n")
+		fmt.Fprint(s.Conn, features.String())
 
 	case "OPTS":
 		if len(args) > 0 && strings.ToUpper(args[0]) == "UTF8" {
@@ -173,7 +180,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			return false
 		}
 
-		if s.Config.Passthrough && s.Config.Mode == "master" && s.MasterManager != nil {
+		if s.Config.Passthrough && !s.Config.RestrictDataPeer && s.Config.Mode == "master" && s.MasterManager != nil {
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
 				targetPath := s.resolvePretTargetPath(bridge)
 
@@ -213,16 +220,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			}
 		}
 
-		var l net.Listener
-		var port int
-		var err error
-		for p := s.Config.PasvMin; p <= s.Config.PasvMax; p++ {
-			l, err = net.Listen("tcp", fmt.Sprintf(":%d", p))
-			if err == nil {
-				port = p
-				break
-			}
-		}
+		l, err := masterPassivePorts.listen("tcp", "", s.Config.PasvMin, s.Config.PasvMax, net.Listen)
 		if l == nil {
 			fmt.Fprintf(s.Conn, "425 Can't open passive data connection.\r\n")
 			return false
@@ -230,6 +228,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		s.DataListen = l
 		s.PassthruSlave = nil
 		s.nextDataTLSClientMode = true
+		port := l.Addr().(*net.TCPAddr).Port
 		ip, err := ftpPassiveIPv4(s.Config.PublicIP)
 		if err != nil {
 			fmt.Fprintf(s.Conn, "500 Invalid passive address configuration.\r\n")
@@ -242,7 +241,18 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		fmt.Fprintf(s.Conn, "227 Entering Passive Mode (%s,%d,%d)\r\n", ip, port/256, port%256)
 		return false
 
+	case "IDNT":
+		s.handleIDNT(args)
+		return false
 	case "USER":
+		if s.IsLogged {
+			fmt.Fprint(s.Conn, "503 Already logged in; open a new connection to change user.\r\n")
+			return false
+		}
+		if s.trustedBouncer() && !s.idntReceived {
+			fmt.Fprint(s.Conn, "530 Trusted bouncer must send IDNT before USER.\r\n")
+			return false
+		}
 		if len(args) == 0 {
 			fmt.Fprintf(s.Conn, "501 Syntax error.\r\n")
 			return false
@@ -275,8 +285,12 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		fmt.Fprintf(s.Conn, "331 Password required for %s\r\n", normalizedUser)
 
 	case "PASS":
+		if s.IsLogged {
+			fmt.Fprint(s.Conn, "503 Already logged in.\r\n")
+			return false
+		}
 		if s.User != nil {
-			remoteIP, _, _ := net.SplitHostPort(s.Conn.RemoteAddr().String())
+			remoteIP := s.clientAddressIP()
 
 			if s.Config.IPRestrictions != nil {
 				if restrictedIPs, ok := s.Config.IPRestrictions[s.User.Name]; ok && len(restrictedIPs) > 0 {
@@ -318,6 +332,12 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 				return false
 			}
 
+			if !s.loginIdentityAllowed(remoteIP) {
+				s.emitLoginFailure(s.User.Name, remoteIP, "ip_not_allowed")
+				fmt.Fprint(s.Conn, "530 Login incorrect.\r\n")
+				return false
+			}
+
 			pass := ""
 			if len(args) > 0 {
 				pass = args[0]
@@ -348,16 +368,6 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 				} else if upgraded && s.Config.Debug {
 					log.Printf("[PASS] Upgraded legacy password hash to bcrypt for %s", s.User.Name)
 				}
-			}
-
-			if !s.User.IPAllowed(remoteIP) {
-				reason := "ip_not_allowed"
-				if len(s.User.IPs) == 0 {
-					reason = "no_ip_masks"
-				}
-				s.emitLoginFailure(s.User.Name, remoteIP, reason)
-				fmt.Fprintf(s.Conn, "530 IP not allowed.\r\n")
-				return false
 			}
 
 			if s.Config.PluginManager != nil {
@@ -419,7 +429,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			s.persistLoginStateAsync(s.User.Name, s.User.LastLogin)
 
 		} else {
-			remoteIP, _, _ := net.SplitHostPort(s.Conn.RemoteAddr().String())
+			remoteIP := s.clientAddressIP()
 			reason := s.PendingReason
 			if reason == "" {
 				reason = "unknown_user"
@@ -903,6 +913,12 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		fmt.Fprintf(s.Conn, "200 NOOP OK\r\n")
 		return false
 
+	case "EPSV":
+		s.handleEPSV(args)
+		return false
+	case "EPRT":
+		s.handleEPRT(args)
+		return false
 	case "PASV":
 		if s.Config.Debug {
 			log.Printf("[PASV] Starting passive mode setup (pret=%s, passthrough=%v)", s.PretCmd, s.Config.Passthrough)
@@ -914,7 +930,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			return false
 		}
 
-		if s.Config.Passthrough && s.Config.Mode == "master" && s.MasterManager != nil {
+		if s.Config.Passthrough && !s.Config.RestrictDataPeer && s.Config.Mode == "master" && s.MasterManager != nil {
 			if s.PretCmd == "STOR" || s.PretCmd == "RETR" {
 				if bridge, ok := s.MasterManager.(MasterBridge); ok {
 					targetPath := s.resolvePretTargetPath(bridge)
@@ -956,16 +972,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			}
 		}
 
-		var l net.Listener
-		var port int
-		var err error
-		for p := s.Config.PasvMin; p <= s.Config.PasvMax; p++ {
-			l, err = net.Listen("tcp", fmt.Sprintf(":%d", p))
-			if err == nil {
-				port = p
-				break
-			}
-		}
+		l, err := masterPassivePorts.listen("tcp", "", s.Config.PasvMin, s.Config.PasvMax, net.Listen)
 		if l == nil {
 			if s.Config.Debug {
 				log.Printf("[PASV] No available ports (tried %d-%d)", s.Config.PasvMin, s.Config.PasvMax)
@@ -976,6 +983,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		s.DataListen = l
 		s.PassthruSlave = nil
 		s.PassthruXferIdx = 0
+		port := l.Addr().(*net.TCPAddr).Port
 		s.nextDataTLSClientMode = false
 		ip, err := ftpPassiveIPv4(s.Config.PublicIP)
 		if err != nil {
@@ -994,7 +1002,9 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		return false
 
 	case "PORT":
+		s.clearActiveTransferSetup()
 		if len(args) == 0 {
+			fmt.Fprint(s.Conn, "501 Invalid PORT syntax.\r\n")
 			return false
 		}
 		s.clearPassiveTransferSetup()
@@ -1005,6 +1015,10 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		}
 		controlHost, _, splitErr := net.SplitHostPort(s.Conn.RemoteAddr().String())
 		controlIP := net.ParseIP(controlHost)
+		if !s.dataIPAllowed(ip) {
+			fmt.Fprint(s.Conn, "501 Third-party data connections are disabled.\r\n")
+			return false
+		}
 		if splitErr == nil && shouldRejectPortTarget(controlIP, ip) {
 			fmt.Fprintf(s.Conn, "501 ==YOU'RE BEHIND A NAT ROUTER==\r\n")
 			fmt.Fprintf(s.Conn, "501 Configure your FTP client to use your real IP: %s\r\n", controlHost)
@@ -1047,7 +1061,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 				} else {
 					parent := path.Dir(target)
 					name := path.Base(target)
-					for _, e := range bridge.ListDir(parent) {
+					for _, e := range s.filterReleaseCollectionEntries(bridge.ListDir(parent)) {
 						if e.Name == name {
 							aclPath := path.Join(s.Config.ACLBasePath, parent, e.Name)
 							if !s.ACLEngine.CanPerform(s.User, "LIST", aclPath) {
@@ -1139,7 +1153,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 
 		if s.Config.Mode == "master" && s.MasterManager != nil {
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
-				entries := bridge.ListDir(targetPath)
+				entries := s.filterReleaseCollectionEntries(bridge.ListDir(targetPath))
 
 				// Keep MLSD rich for cbftp, but only from already-available state.
 				siteName := s.Config.SiteNameShort
@@ -1291,14 +1305,14 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 						output.WriteString(entry.Name + "\r\n")
 					}
 				} else {
-					for _, e := range bridge.ListDir(targetPath) {
+					for _, e := range s.filterReleaseCollectionEntries(bridge.ListDir(targetPath)) {
 						if strings.HasPrefix(e.Name, ".") {
 							continue
 						}
 						if strings.HasPrefix(e.Name, "[#") || strings.HasPrefix(e.Name, "[:") {
 							continue
 						}
-						if strings.Contains(e.Name, "COMPLETE") && strings.Contains(e.Name, "[") {
+						if !e.CollectionLink && strings.Contains(e.Name, "COMPLETE") && strings.Contains(e.Name, "[") {
 							continue
 						}
 						aclPath := path.Join(s.Config.ACLBasePath, targetPath, e.Name)
@@ -1382,7 +1396,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 
 		if s.Config.Mode == "master" && s.MasterManager != nil {
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
-				entries := bridge.ListDir(targetPath)
+				entries := s.filterReleaseCollectionEntries(bridge.ListDir(targetPath))
 				now := timeutil.Now().Format("Jan _2 15:04")
 				siteName := s.Config.SiteNameShort
 				if siteName == "" {
@@ -1409,7 +1423,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					if strings.HasPrefix(e.Name, "[#") || strings.HasPrefix(e.Name, "[:") {
 						continue
 					}
-					if strings.Contains(e.Name, "COMPLETE") && strings.Contains(e.Name, "[") {
+					if !e.CollectionLink && strings.Contains(e.Name, "COMPLETE") && strings.Contains(e.Name, "[") {
 						continue
 					}
 
@@ -1535,6 +1549,10 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			return false
 		}
 		fileName = path.Base(uploadPath)
+		if err := zipscript.ValidateAuxiliaryUpload(s.Config.Zipscript, uploadDir, fileName); err != nil {
+			fmt.Fprintf(s.Conn, "550 %s\r\n", err)
+			return false
+		}
 		if err := s.Config.PluginManager.ValidateUpload(s.User, uploadPath); err != nil {
 			fmt.Fprintf(s.Conn, "550 %s\r\n", err)
 			return false
@@ -1966,10 +1984,9 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			zipscript.SyncLocalSFVMissingMarkers(s.Config.Zipscript, filepath.Dir(localPath))
 		}
 
-		isSpeedtest := isSpeedtestPath(uploadPath)
 		transferredBytes := written
 		if transferredBytes > 0 {
-			s.User.UpdateStatsWithCredits(transferredBytes, true, !isSpeedtest)
+			s.accountUpload(uploadPath, transferredBytes)
 		}
 		speedMB := transferSpeedMB(transferredBytes, xferMs)
 		completeUploadPath(uploadPath)
@@ -2053,15 +2070,16 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					return false
 				}
 				isSpeedtest := isSpeedtestPath(filePath)
+				freeDownload := s.downloadIsFree(filePath)
 				remainingSize := fileSize
-				if restOffset > 0 && restOffset < fileSize {
+				if restOffset > 0 && restOffset <= fileSize {
 					remainingSize = fileSize - restOffset
 				}
 				if !isSpeedtest && !s.User.HasDownloadAccess() {
 					fmt.Fprintf(s.Conn, "550 No permission to download.\r\n")
 					return false
 				}
-				if !isSpeedtest && !s.User.HasEnoughCredits(remainingSize) {
+				if !freeDownload && !s.User.HasEnoughCredits(remainingSize) {
 					fmt.Fprintf(s.Conn, "550 Not enough credits.\r\n")
 					return false
 				}
@@ -2091,7 +2109,11 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 						download.trackSlave(s.MasterManager, slaveName, transferIdx)
 					}
 
-					transferChecksum, xferMs, err := bridge.SlaveConnectAndSend(filePath, portAddr, s.User.Name, s.User.PrimaryGroup, restOffset, s.DataTLS, s.SSCN, s.currentTransferTypeByte(), onTransferReady)
+					var sentBytes int64
+					transferChecksum, xferMs, err := bridge.SlaveConnectAndSend(filePath, portAddr, s.User.Name, s.User.PrimaryGroup, restOffset, s.DataTLS, s.SSCN, s.currentTransferTypeByte(), onTransferReady, func(n int64) { sentBytes = n })
+					if sentBytes > 0 {
+						s.User.UpdateStatsWithCredits(sentBytes, false, !freeDownload)
+					}
 					if err != nil {
 						download.finish()
 						if s.Config != nil && s.Config.Debug {
@@ -2118,9 +2140,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 						handleMasterDownloadSFVChecksum(s, bridge, filePath, transferChecksum)
 					}
 					fmt.Fprintf(s.Conn, "226 Transfer complete.\r\n")
-					if remainingSize > 0 {
-						s.User.UpdateStatsWithCredits(remainingSize, false, !isSpeedtest)
-					}
+					remainingSize = sentBytes
 					s.emitEvent(EventDownload, filePath, args[0], remainingSize, transferSpeedMB(remainingSize, xferMs), nil)
 					return false
 				}
@@ -2134,7 +2154,11 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					download.trackSlave(s.MasterManager, slaveName, s.PassthruXferIdx)
 
 					start := time.Now()
-					transferChecksum, xferMs, err := bridge.SlaveSendPassthrough(filePath, s.PassthruXferIdx, slaveName, s.User.Name, s.User.PrimaryGroup, restOffset, s.currentTransferTypeByte())
+					var sentBytes int64
+					transferChecksum, xferMs, err := bridge.SlaveSendPassthrough(filePath, s.PassthruXferIdx, slaveName, s.User.Name, s.User.PrimaryGroup, restOffset, s.currentTransferTypeByte(), func(n int64) { sentBytes = n })
+					if sentBytes > 0 {
+						s.User.UpdateStatsWithCredits(sentBytes, false, !freeDownload)
+					}
 					if xferMs == 0 {
 						xferMs = time.Since(start).Milliseconds()
 					}
@@ -2166,9 +2190,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 							handleMasterDownloadSFVChecksum(s, bridge, filePath, transferChecksum)
 						}
 						fmt.Fprintf(s.Conn, "226 Transfer complete.\r\n")
-						if remainingSize > 0 {
-							s.User.UpdateStatsWithCredits(remainingSize, false, !isSpeedtest)
-						}
+						remainingSize = sentBytes
 						s.emitEvent(EventDownload, filePath, args[0], remainingSize, transferSpeedMB(remainingSize, xferMs), nil)
 					}
 				} else {
@@ -2188,6 +2210,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					s.beginTransfer("download", filePath)
 					defer s.endTransfer()
 					dataConn = trackTransferConn(s, dataConn, "download")
+					accounting := dataConn.(*bandwidthTrackingConn)
 					start := time.Now()
 					var transferChecksum uint32
 					if tracked, ok := bridge.(trackedDownloadBridge); ok && following {
@@ -2216,6 +2239,10 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					}
 					s.PretCmd = ""
 					s.PretArg = ""
+					remainingSize = accounting.written.Load()
+					if remainingSize > 0 {
+						s.User.UpdateStatsWithCredits(remainingSize, false, !freeDownload)
+					}
 					if err != nil {
 						log.Printf("[MASTER] Download failed: %v", err)
 						download.finish()
@@ -2225,9 +2252,6 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 							handleMasterDownloadSFVChecksum(s, bridge, filePath, transferChecksum)
 						}
 						fmt.Fprintf(s.Conn, "226 Transfer complete.\r\n")
-						if remainingSize > 0 {
-							s.User.UpdateStatsWithCredits(remainingSize, false, !isSpeedtest)
-						}
 						s.emitEvent(EventDownload, filePath, args[0], remainingSize, transferSpeedMB(remainingSize, xferMs), nil)
 					}
 				}
@@ -2261,15 +2285,16 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			return false
 		}
 		isSpeedtest := isSpeedtestPath(filePath)
+		freeDownload := s.downloadIsFree(filePath)
 		remainingSize := fileSize
-		if restOffset > 0 && restOffset < fileSize {
+		if restOffset > 0 && restOffset <= fileSize {
 			remainingSize = fileSize - restOffset
 		}
 		if !isSpeedtest && !s.User.HasDownloadAccess() {
 			fmt.Fprintf(s.Conn, "550 No permission to download.\r\n")
 			return false
 		}
-		if !isSpeedtest && !s.User.HasEnoughCredits(remainingSize) {
+		if !freeDownload && !s.User.HasEnoughCredits(remainingSize) {
 			fmt.Fprintf(s.Conn, "550 Not enough credits.\r\n")
 			return false
 		}
@@ -2326,6 +2351,9 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			reader = &growingUploadReader{file: file, upload: sourceUpload, lastProgress: time.Now()}
 		}
 		written, err := copyTransferData(dataConn, reader)
+		if written > 0 {
+			s.User.UpdateStatsWithCredits(written, false, !freeDownload)
+		}
 		xferMs := time.Since(start).Milliseconds()
 		if err == nil && following {
 			err = sourceUpload.wait()
@@ -2348,9 +2376,6 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		}
 		remainingSize = written
 		fmt.Fprintf(s.Conn, "226 Transfer complete.\r\n")
-		if remainingSize > 0 {
-			s.User.UpdateStatsWithCredits(remainingSize, false, !isSpeedtest)
-		}
 		s.emitEvent(EventDownload, filePath, args[0], remainingSize, transferSpeedMB(remainingSize, xferMs), nil)
 		return false
 
@@ -2397,7 +2422,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		fmt.Fprintf(s.Conn, " total 0\r\n")
 		if s.Config.Mode == "master" && s.MasterManager != nil {
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
-				entries := bridge.ListDir(target)
+				entries := s.filterReleaseCollectionEntries(bridge.ListDir(target))
 				now := timeutil.Now().Format("Jan _2 15:04")
 				siteName := s.Config.SiteNameShort
 				if siteName == "" {
@@ -2424,7 +2449,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					if strings.HasPrefix(e.Name, "[#") || strings.HasPrefix(e.Name, "[:") {
 						continue
 					}
-					if strings.Contains(e.Name, "COMPLETE") && strings.Contains(e.Name, "[") {
+					if !e.CollectionLink && strings.Contains(e.Name, "COMPLETE") && strings.Contains(e.Name, "[") {
 						continue
 					}
 					aclPath := path.Join(s.Config.ACLBasePath, target, e.Name)

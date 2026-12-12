@@ -4,17 +4,19 @@ type Config struct {
 	Enabled bool `yaml:"enabled"`
 	Debug   bool `yaml:"debug"`
 
-	Sections     SectionsConfig     `yaml:"sections"`
-	Race         RaceConfig         `yaml:"race"`
-	SFV          SFVConfig          `yaml:"sfv"`
-	Zip          ZipConfig          `yaml:"zip"`
-	List         ListConfig         `yaml:"list"`
-	Incomplete   IncompleteConfig   `yaml:"incomplete"`
-	AllowedFiles AllowedFilesConfig `yaml:"allowed_files"`
-	SectionRules SectionRulesConfig `yaml:"section_rules"`
-	Audio        AudioConfig        `yaml:"audio"`
-	Media        MediaConfig        `yaml:"media"`
-	Hooks        HooksConfig        `yaml:"hooks"`
+	Sections     SectionsConfig        `yaml:"sections"`
+	Race         RaceConfig            `yaml:"race"`
+	SFV          SFVConfig             `yaml:"sfv"`
+	Zip          ZipConfig             `yaml:"zip"`
+	List         ListConfig            `yaml:"list"`
+	Incomplete   IncompleteConfig      `yaml:"incomplete"`
+	AllowedFiles AllowedFilesConfig    `yaml:"allowed_files"`
+	SampleCheck  AuxiliaryUploadConfig `yaml:"sample_check"`
+	ProofCheck   AuxiliaryUploadConfig `yaml:"proof_check"`
+	SectionRules SectionRulesConfig    `yaml:"section_rules"`
+	Audio        AudioConfig           `yaml:"audio"`
+	Media        MediaConfig           `yaml:"media"`
+	Hooks        HooksConfig           `yaml:"hooks"`
 
 	// Legacy flat keys kept for compatibility with the first pass.
 	LegacyRaceStats          bool `yaml:"race_stats"`
@@ -84,6 +86,13 @@ type ListConfig struct {
 	StatusBarEnabled   *bool `yaml:"statusbar_enabled"`
 	StatusBarDirectory *bool `yaml:"statusbar_directory"`
 	MissingFiles       *bool `yaml:"missing_files_enabled"`
+}
+
+// AuxiliaryUploadConfig is an opt-in extension policy, independent of SFV rules.
+type AuxiliaryUploadConfig struct {
+	Enabled           bool     `yaml:"enabled"`
+	AllowedExtensions []string `yaml:"allowed_extensions"`
+	AllowSubdirs      bool     `yaml:"allow_subdirs"`
 }
 
 type AllowedFilesConfig struct {
