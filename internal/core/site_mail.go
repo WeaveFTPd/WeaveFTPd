@@ -191,7 +191,7 @@ func (s *Session) HandleSiteMail(command string, args []string) bool {
 }
 
 func (s *Session) emitMailNotice() {
-	if s.User == nil || !s.canUseSiteCommand("MAIL") {
+	if s.User == nil || s.QuietMode || !s.canUseSiteCommand("MAIL") {
 		return
 	}
 	id, err := mailboxFor(s.User.Name, s.GroupMap, false)

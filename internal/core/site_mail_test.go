@@ -31,6 +31,12 @@ func TestMailCommandsAndLoginNotice(t *testing.T) {
 	}
 	conn.Reset()
 	s.User = &user.User{Name: "receiver"}
+	s.QuietMode = true
+	s.emitMailNotice()
+	if conn.Len() != 0 {
+		t.Fatal("quiet login announced mail", conn.String())
+	}
+	s.QuietMode = false
 	s.emitMailNotice()
 	if !strings.Contains(conn.String(), "1 unread") {
 		t.Fatal(conn.String())
