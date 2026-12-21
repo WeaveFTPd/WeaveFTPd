@@ -50,16 +50,18 @@ const (
 )
 
 type Event struct {
-	Type      EventType         `json:"type"`
-	Timestamp time.Time         `json:"timestamp"`
-	User      string            `json:"user,omitempty"`
-	Group     string            `json:"group,omitempty"`
-	Section   string            `json:"section,omitempty"`
-	Filename  string            `json:"filename,omitempty"`
-	Size      int64             `json:"size,omitempty"`
-	Speed     float64           `json:"speed,omitempty"`
-	Path      string            `json:"path,omitempty"`
-	Data      map[string]string `json:"data,omitempty"`
+	InvitedUser string            `json:"-"`
+	StaffDenied bool              `json:"-"`
+	Type        EventType         `json:"type"`
+	Timestamp   time.Time         `json:"timestamp"`
+	User        string            `json:"user,omitempty"`
+	Group       string            `json:"group,omitempty"`
+	Section     string            `json:"section,omitempty"`
+	Filename    string            `json:"filename,omitempty"`
+	Size        int64             `json:"size,omitempty"`
+	Speed       float64           `json:"speed,omitempty"`
+	Path        string            `json:"path,omitempty"`
+	Data        map[string]string `json:"data,omitempty"`
 }
 
 func NewEvent(t EventType, user, group, section, filename string) *Event {

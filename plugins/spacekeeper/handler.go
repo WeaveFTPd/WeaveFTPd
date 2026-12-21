@@ -49,6 +49,7 @@ type Handler struct {
 	dryRun          bool
 	rules           []rule
 	debug           bool
+	pool            *archivePool
 	stopCh          chan struct{}
 	wg              sync.WaitGroup
 
@@ -77,6 +78,16 @@ func (h *Handler) Init(svc *plugin.Services, cfg map[string]interface{}) error {
 	h.dryRun = boolConfig(cfg, "dry_run", false)
 	h.debug = boolConfig(cfg, "debug", svc != nil && svc.Debug)
 	h.rules = parseRules(cfg["rules"])
+	if raw, present := cfg["archive_pool"]; present {
+		var err error
+		h.pool, err = parsePool(raw, h.rules)
+		if err != nil {
+			return err
+		}
+		if err = h.validatePool(cfg); err != nil {
+			return err
+		}
+	}
 	if h.interval < 5*time.Second {
 		h.interval = 5 * time.Second
 	}
@@ -126,6 +137,12 @@ func (h *Handler) evaluate(now time.Time) {
 		return
 	}
 	states := h.svc.ListSlaveStates()
+	if h.pool != nil {
+		if h.enableArchive {
+			h.evaluatePool(states, now)
+		}
+		return
+	}
 	if len(states) == 0 {
 		return
 	}
@@ -134,7 +151,7 @@ func (h *Handler) evaluate(now time.Time) {
 
 	for _, rule := range h.rules {
 		state, ok := findSlaveState(states, rule.Slave)
-		if !ok || !state.Available || state.ReadOnly {
+		if !ok || !state.Available || state.ReadOnly || !reportedMount(rule, state) {
 			continue
 		}
 		if h.dryRun {
@@ -714,6 +731,18 @@ func (h *Handler) currentFreeBytes(rule rule, fallback int64) int64 {
 		}
 	}
 	return fallback
+}
+
+func reportedMount(r rule, state plugin.SlaveState) bool {
+	if r.WatchMountPath == "" || (r.WatchMountPath == "/" && len(state.Roots) == 0) {
+		return true
+	}
+	for _, root := range state.Roots {
+		if cleanAbs(root.MountPath) == r.WatchMountPath {
+			return true
+		}
+	}
+	return false
 }
 
 func effectiveFreeBytes(rule rule, state plugin.SlaveState) int64 {

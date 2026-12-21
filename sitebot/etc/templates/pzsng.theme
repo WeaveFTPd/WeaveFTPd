@@ -326,9 +326,9 @@ announce.AUDIOINFO = "%b%c10{AUDIO-INFO:}%b %c14{[}%section_colored%c14{]} %c14{
 announce.MEDIAINFO = "%b%c10{SAMPLE-INFO:}%b %c14{[}%section_colored%c14{]} %c14{%relname} %c01{- Video:} %c%sec_c5{%video_format} %c%sec_c5{%{width}}%c01{x}%c%sec_c5{%{height}} %c01{- Audio:} %c%sec_c5{%audio_format} %c%sec_c5{%channels} %c01{- Subs:} %c%sec_c5{%subtitle_format} %c01{- Duration:} %c%sec_c5{%duration}"
 announce.CUSTOM = "%message"
 announce.RELEASEGUARD = "%c04{RELEASEGUARD:} %c05{%message}"
-announce.SPACEARCHIVE = "%c14{[SPACE]:} %c09{[ARCHiViNG]} %c14{::} %c14{%relname} %c14{::} %c06{[}%c14{%size_mb} MB%c06{]} %c14{to} %c07{[}%c14{%destination_label}%c07{]}"
-announce.SPACEOFFSITE = "%c14{[SPACE]:} %c13{[OFFSiTE]} %c14{::} %c14{%relname} %c14{::} %c06{[}%c14{%size_mb} MB%c06{]} %c14{to} %c07{[}%c14{%destination_label}%c07{]}"
-announce.SPACEDELETE = "%c14{[SPACE]:} %c04{[DELETiNG]} %c14{::} %c14{%relname} %c14{::} %c06{[}%c14{%size_mb} MB%c06{]} %c14{from} %c07{[}%c14{%destination_label}%c07{]}"
+announce.SPACEARCHIVE = "%b%c10{[SPACEKEEPER]}%b %c03{ARCHIVING} %c%sec_c2{[%archive_section]} %c14{%relname} | %archive_size | %c07{%ftp_date} | %c12{%archive_area}"
+announce.SPACEOFFSITE = "%b%c10{[SPACEKEEPER]}%b %c03{ARCHIVING} %c%sec_c2{[%archive_section]} %c14{%relname} | %archive_size | %c07{%ftp_date} | %c12{%archive_area}"
+announce.SPACEDELETE = "%b%c10{[SPACEKEEPER]}%b %c04{DELETING} %c%sec_c2{[%archive_section]} %c14{%relname} | %archive_size | %c07{%ftp_date} | %c12{%archive_area}"
 announce.ARCHIVEINFO = "%b%c01{ARCHIVE:}%b %c14{[}%c%sec_c2{%orig_section}%c14{]} %c14{%relname} %c01{->} %c11{%target_path} %c14{(}%c06{%size_mb}MB%c14{,} %c06{%incoming_free_gb}GB %c01{in} %c06{%archive_free_gb}GB %c01{arc}%c14{)}"
 announce.ARCHIVEOFFSITE = "%b%c01{ARCHIVE:}%b %c14{[}%c%sec_c2{%orig_section}%c14{]} %c14{%relname} %c01{->} %c11{%target_path} %c14{(}%c06{%size_mb}MB%c14{,} %c06{offsite}%c14{)}"
 

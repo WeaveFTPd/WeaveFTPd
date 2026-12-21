@@ -1,6 +1,47 @@
 WeaveFTPd Changelog
 ================
 
+1.11.0 (2026-12-21)
+-------------------
+
+New features
+- Add multi-disk archive management to Spacekeeper with configurable
+  mount points, automatic disk selection and oldest-first cleanup.
+- Add parallel archiving, turbo mode, persistent inventory caching
+  and configurable transfer limits.
+- Add configurable dated directory cleanup with whole-day removal
+  across multiple archive disks.
+- Add archive verification, dry-run planning and IRC announcements.
+- Preserve COMPLETE and INCOMPLETE banners, missing file markers
+  and nuke information across configurable archive paths.
+- Add FTP-based IRC staff authentication, automatic channel operator
+  assignment and configurable staff permissions.
+- Add protection against administrative actions targeting SiteOps.
+- Add per-user PREBW statistics with transferred data, file counts,
+  average speed and peak bandwidth.
+- Automatically scale FTP upload, download and free space statistics
+  to MiB, GiB and TiB.
+
+Fixes
+- Fix premature ZIP completion while files are still transferring.
+- Prevent duplicate COMPLETE announcements during parallel uploads.
+- Reject foreign ZIP files using file_id.diz release identification.
+- Recheck release completion after rejecting invalid ZIP files.
+- Exclude recognized FIX releases from incomplete and AutoNuke checks.
+- Improve detection of valid native Amiga release payloads.
+- Restore archive SFV status without requiring full archive checksums.
+- Preserve active nuke records when releases move to archive storage.
+- Fix PREBW reporting upload statistics instead of outgoing traffic.
+- Fix IRC message handling when TCP packets contain partial messages.
+- Improve IRC staff command validation and group management.
+- Fix incorrect free space reporting when storage is completely full.
+- Update Docker build dependencies for sitebot integration.
+
+Configuration
+- Add documented Spacekeeper archive pool configuration examples.
+- Expand credit_rules documentation with freeleech and upload ratio
+  examples for individual FTP paths.
+
 1.10.0 (2026-12-12)
 -------------------
 - Fix slave replies lost during waiter registration and release waiters on disconnect.

@@ -359,6 +359,13 @@ func (s *Session) emitEvent(evtType EventType, eventPath, fileName string, size 
 		for k, v := range data {
 			extra[k] = v
 		}
+		if evtType == EventDownload {
+			// Match final bytes to the same transfer in active session snapshots.
+			s.stateMu.RLock()
+			extra["session_id"] = s.ID
+			extra["transfer_started"] = s.TransferStartedAt
+			s.stateMu.RUnlock()
+		}
 		if s.Config.Debug {
 			log.Printf("[PLUGIN-DISPATCH] %s path=%s filename=%s section=%s", evtType, cleanedPath, fileName, section)
 		}
@@ -394,7 +401,6 @@ func emitRaceEnd(s *Session, dirPath string, users []VFSRaceUser, groups []VFSRa
 	if dirPath == "/" || dirPath == "." {
 		dirPath = s.CurrentDir
 	}
-	users = trimRaceUsers(s.Config, users)
 	if !markRaceCompleteOnce(dirPath, totalBytes, total) {
 		if s.Config != nil && s.Config.Debug {
 			log.Printf("[RACE] duplicate complete suppressed for %s", dirPath)
@@ -402,6 +408,11 @@ func emitRaceEnd(s *Session, dirPath string, users []VFSRaceUser, groups []VFSRa
 		return
 	}
 
+	emitClaimedRaceEnd(s, dirPath, users, groups, totalBytes, total, raceDurationMs, xferMs, false)
+}
+
+func emitClaimedRaceEnd(s *Session, dirPath string, users []VFSRaceUser, groups []VFSRaceGroup, totalBytes int64, total int, raceDurationMs int64, xferMs int64, zipRace bool) {
+	users = trimRaceUsers(s.Config, users)
 	// Prefer wall-clock race duration from the race DB (first file start to
 	// last file end). Summing per-file durations (u.DurationMs) overcounts
 	// heavily when uploads run in parallel — a 52s race with 8 parallel
@@ -463,10 +474,31 @@ func emitRaceEnd(s *Session, dirPath string, users []VFSRaceUser, groups []VFSRa
 	// COMPLETE line
 	s.emitEvent(EventRaceEnd, dirPath, rel, totalBytes, avgMB, copyMap(common))
 
-	if len(users) == 0 {
+	if len(users) == 0 && !zipRace {
 		return
 	}
+	if len(users) > 0 {
+		emitRaceStandings(s, dirPath, rel, users, groups, totalBytes, avgMB, common)
+	}
+	section, sectionRoot := zipscript.SectionInfoFromPath(dirPath)
+	zipscript.RunOnCompleteHook(s.Config.Zipscript, zipscript.CompleteHookContext{
+		DirPath:       dirPath,
+		RelName:       rel,
+		ReleaseName:   hookReleaseName,
+		ReleaseSubdir: hookReleaseSubdir,
+		Section:       section,
+		SectionRoot:   sectionRoot,
+		TotalBytes:    totalBytes,
+		TotalFiles:    total,
+		DurationMs:    raceDurationMs,
+		Duration:      common["t_duration"],
+		AvgSpeedMB:    avgMB,
+		UserCount:     len(users),
+		Data:          copyMap(common),
+	}, hookRunner)
+}
 
+func emitRaceStandings(s *Session, dirPath, rel string, users []VFSRaceUser, groups []VFSRaceGroup, totalBytes int64, avgMB float64, common map[string]string) {
 	// Keep the HOF summary consistent with the per-user rows: use the same
 	// aggregate uploader race speed for both the header and each user line.
 	slowest, fastest := users[0], users[0]
@@ -524,23 +556,6 @@ func emitRaceEnd(s *Session, dirPath string, users []VFSRaceUser, groups []VFSRa
 
 	// Footer
 	s.emitEvent(EventRaceFooter, dirPath, rel, totalBytes, avgMB, copyMap(common))
-
-	section, sectionRoot := zipscript.SectionInfoFromPath(dirPath)
-	zipscript.RunOnCompleteHook(s.Config.Zipscript, zipscript.CompleteHookContext{
-		DirPath:       dirPath,
-		RelName:       rel,
-		ReleaseName:   hookReleaseName,
-		ReleaseSubdir: hookReleaseSubdir,
-		Section:       section,
-		SectionRoot:   sectionRoot,
-		TotalBytes:    totalBytes,
-		TotalFiles:    total,
-		DurationMs:    raceDurationMs,
-		Duration:      common["t_duration"],
-		AvgSpeedMB:    avgMB,
-		UserCount:     len(users),
-		Data:          copyMap(common),
-	}, hookRunner)
 }
 
 func (s *Session) eventPathIsPrivate(eventPath string) bool {

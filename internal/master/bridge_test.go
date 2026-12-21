@@ -9,6 +9,34 @@ import (
 	"weaveftpd/internal/protocol"
 )
 
+func TestArchiveMovePreservesReleaseData(t *testing.T) {
+	const from, to = "/MP3/1217/Album", "/vault/music/1217/Album"
+	db, err := NewRaceDB(filepath.Join(t.TempDir(), "race.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sm := NewSlaveManager("127.0.0.1", 1099, false, "", "", 60*time.Second)
+	b := &Bridge{sm: sm, raceDB: db}
+	sm.vfs.AddFile(from, VFSFile{IsDir: true, SlaveName: "LOCAL"})
+	sm.vfs.AddFile(from+"/a.mp3", VFSFile{Size: 1024, Checksum: 123, Owner: "test", SlaveName: "LOCAL"})
+	sm.vfs.SetSFVData(from, "album.sfv", map[string]uint32{"a.mp3": 123, "b.mp3": 456})
+	if err := db.SaveMediaInfo(from, map[string]string{"genre": "House", "year": "2026"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.VFSMoveOnly(from, to, ""); err != nil {
+		t.Fatal(err)
+	}
+	info := db.GetMediaInfo(to)
+	if info["genre"] != "House" || info["year"] != "2026" || len(db.GetMediaInfo(from)) != 0 {
+		t.Fatalf("media not moved: %v", info)
+	}
+	status, ok := sm.vfs.GetReleaseStatus(to)
+	if !ok || len(status.MissingFiles) != 1 || status.MissingFiles[0] != "b.mp3" {
+		t.Fatalf("missing file not preserved: %+v", status)
+	}
+}
+
 func TestNukeVirtualEntriesFromHistory(t *testing.T) {
 	entry := &core.NukeHistoryEntry{
 		Multiplier: 10,

@@ -760,9 +760,15 @@ func (p *Plugin) emitKicks(actions []disableAction) {
 }
 
 func (p *Plugin) setDisabledFlag(username string, disabled bool) error {
+	if err := plugin.CheckStaffTarget(p.usersDir, username, false); err != nil {
+		return err
+	}
 	path := filepath.Join(p.usersDir, username)
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return err
+	}
+	if err := plugin.CheckStaffFlags(data); err != nil {
 		return err
 	}
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
@@ -812,14 +818,7 @@ func (p *Plugin) writeByeFile(username, reason string, bytesUp int64) error {
 }
 
 func (p *Plugin) ensureUserFile(username string) error {
-	path := filepath.Join(p.usersDir, username)
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("user %s does not exist", username)
-		}
-		return err
-	}
-	return nil
+	return plugin.CheckStaffTarget(p.usersDir, username, false)
 }
 
 func writeFileAtomic(path string, data []byte, fallbackPerm os.FileMode) error {
@@ -952,6 +951,9 @@ func (p *Plugin) channelAllowed(evt *event.Event) bool {
 }
 
 func (p *Plugin) canStaff(evt *event.Event) bool {
+	if evt.StaffDenied {
+		return false
+	}
 	channel := strings.TrimSpace(evt.Data["channel"])
 	for _, allowed := range p.staffChannels {
 		if strings.EqualFold(strings.TrimSpace(allowed), channel) {

@@ -11,6 +11,7 @@ import (
 )
 
 type Config struct {
+	StaffACL *StaffACLConfig `yaml:"staff_acl"`
 	// Private: source path + mutex for rehash.
 	configPath string       `yaml:"-"`
 	rehashMu   sync.RWMutex `yaml:"-"`
@@ -372,6 +373,7 @@ func (c *Config) Rehash() (string, error) {
 	c.Encryption = fresh.Encryption
 	c.Announce = fresh.Announce
 	c.Help = fresh.Help
+	c.StaffACL = fresh.StaffACL
 	c.Sections = fresh.Sections
 	c.Plugins = fresh.Plugins
 	return c.configPath, nil
