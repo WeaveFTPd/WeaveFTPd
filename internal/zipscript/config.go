@@ -82,10 +82,16 @@ type ZipConfig struct {
 	CWDDIZInfo     *bool `yaml:"cwd_diz_info"`
 }
 
+type StatusPath struct {
+	Archive string `yaml:"destination"`
+	Source  string `yaml:"source"`
+}
+
 type ListConfig struct {
-	StatusBarEnabled   *bool `yaml:"statusbar_enabled"`
-	StatusBarDirectory *bool `yaml:"statusbar_directory"`
-	MissingFiles       *bool `yaml:"missing_files_enabled"`
+	StatusPaths        []StatusPath `yaml:"-"`
+	StatusBarEnabled   *bool        `yaml:"statusbar_enabled"`
+	StatusBarDirectory *bool        `yaml:"statusbar_directory"`
+	MissingFiles       *bool        `yaml:"missing_files_enabled"`
 }
 
 // AuxiliaryUploadConfig is an opt-in extension policy, independent of SFV rules.

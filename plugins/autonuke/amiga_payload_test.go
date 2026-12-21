@@ -9,6 +9,23 @@ import (
 	"weaveftpd/internal/plugin"
 )
 
+func TestFixReleaseExclusions(t *testing.T) {
+	cfg := loadConfig(map[string]interface{}{})
+	cfg.NukedPrefix = "[NUKED]-"
+	cfg.AffilsDirs = nil
+	cfg.Excludes = []string{"PRE", "dirfix", "nfofix", "samplefix", ".fix.", "_fix_"}
+	h := &Handler{cfg: cfg}
+	for name, skip := range map[string]bool{
+		"H.A.T_Honor_among_Thieves_Preview_AMIGA-FIX_LTD": false,
+		"Show-NFOFIX": false, "Show.PRE-GRP": true, "Show.SAMPLEFIX-GRP": true,
+		"Show.DiRFiX-GRP": true, "Show.PROOF.SUBS.NFOFiX.German-GRP": true, "Show.FIX-GRP": true,
+	} {
+		if h.skipRelease(releaseCandidate{Name: name, Path: "/TV/" + name}) != skip {
+			t.Errorf("unexpected exclusion for %s", name)
+		}
+	}
+}
+
 func TestAmigaArchivesAreNotHalfEmptyWithDefaultPolicy(t *testing.T) {
 	data, err := os.ReadFile("config.yml.dist")
 	if err != nil {

@@ -150,6 +150,22 @@ func (n *NukeHistoryDB) RecordNuke(entry NukeHistoryEntry) error {
 	return err
 }
 
+// MoveActivePath preserves the original nuke record when an external archive
+// move relocates a release or a dated parent directory.
+func (n *NukeHistoryDB) MoveActivePath(from, to string) error {
+	from, to = cleanNukePath(from), cleanNukePath(to)
+	if from == "/" || to == "/" || from == "" || to == "" || from == to {
+		return fmt.Errorf("invalid nuke move %q -> %q", from, to)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, err := n.db.Exec(`
+		UPDATE nukes SET current_path = ? || substr(current_path, length(?) + 1)
+		WHERE status = 'active' AND (current_path = ? OR instr(current_path, ? || '/') = 1)
+	`, to, from, from, from)
+	return err
+}
+
 func (n *NukeHistoryDB) FindActiveByPath(dirPath string) (*NukeHistoryEntry, error) {
 	if n == nil || n.db == nil {
 		return nil, fmt.Errorf("nuke db unavailable")

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -75,6 +76,9 @@ func (b zipRuntimeBridge) ListZipDirEntries(dirPath string) []zipscript.ZipEntry
 	entries := b.ListDir(dirPath)
 	out := make([]zipscript.ZipEntryInfo, 0, len(entries))
 	for _, e := range entries {
+		if e.UploadPending {
+			continue
+		}
 		out = append(out, zipscript.ZipEntryInfo{
 			Name:      e.Name,
 			IsDir:     e.IsDir,
@@ -153,12 +157,17 @@ func shouldAnnounceNoRace(cfg *Config, dirPath string, existingNames []string, f
 	return true
 }
 
-func zipDirRaceStats(bridge MasterBridge, dirPath string, entries []MasterFileEntry, expectedTotal int) ([]VFSRaceUser, int64, int) {
+func zipDirRaceStats(entries []MasterFileEntry, expectedTotal int, uploading map[string]bool) ([]VFSRaceUser, int64, int, bool) {
+	pending := len(uploading) > 0
 	userMap := make(map[string]*VFSRaceUser)
 	totalBytes := int64(0)
 	total := 0
 	for _, e := range entries {
 		if e.IsDir || e.IsSymlink || strings.HasPrefix(strings.TrimSpace(e.Name), ".") || !zipscript.IsZipPayloadName(e.Name) {
+			continue
+		}
+		if e.UploadPending || e.Size <= 0 || uploading[e.Name] {
+			pending = true
 			continue
 		}
 		total++
@@ -214,7 +223,7 @@ func zipDirRaceStats(bridge MasterBridge, dirPath string, entries []MasterFileEn
 		}
 		return strings.ToLower(users[i].Name) < strings.ToLower(users[j].Name)
 	})
-	return users, totalBytes, total
+	return users, totalBytes, total, pending
 }
 
 func raceGroupsFromUsers(users []VFSRaceUser, totalFiles int) []VFSRaceGroup {
@@ -543,10 +552,13 @@ func handleMasterUploadZipIntegrityAndCleanup(s *Session, bridge MasterBridge, u
 	}
 	badZip, err := zipscript.CheckUploadedZipIntegrity(zipBridge(bridge), s.Config.Zipscript, uploadDir, filePath, fileName)
 	if err != nil {
-		if s.Config.Debug {
-			log.Printf("[MASTER-ZS] zip integrity check skipped for %s: %v", filePath, err)
+		log.Printf("[MASTER-ZS] ZIP rejected for %s: %v", filePath, err)
+		if errors.Is(err, zipscript.ErrForeignZIP) {
+			fmt.Fprintf(s.Conn, "550 ZIP rejected: file_id.diz does not match this release.\r\n")
+		} else {
+			fmt.Fprintf(s.Conn, "451 ZIP verification unavailable.\r\n")
 		}
-		return false
+		return true
 	}
 	if !badZip {
 		return false
@@ -576,11 +588,44 @@ func handleMasterDownloadSFVChecksum(s *Session, bridge MasterBridge, filePath s
 	fmt.Fprintf(s.Conn, "226- WARNING: checksum from transfer didn't match checksum in .sfv\r\n")
 }
 
-func zipRaceCountsFromStatus(status ReleaseStatus) (present int, total int) {
-	if status.Kind != "zip" {
-		return 0, 0
+// Use one listing for both the accepted count and bytes. ListDir also exposes
+// pending STORs to FTP clients; a remerge or REST can even show a partial size.
+func zipRaceSnapshot(bridge MasterBridge, dirPath string, recoverDIZ bool) (users []VFSRaceUser, bytes int64, present, expected int, pending bool) {
+	expected = zipscript.ZipExpectedPartsFromDIZ(zipBridge(bridge), dirPath, recoverDIZ)
+	uploading := pendingZipUploads(dirPath)
+	users, bytes, present, pending = zipDirRaceStats(bridge.ListDir(dirPath), expected, uploading)
+	return
+}
+
+// A rejected upload may have held back the last valid part's COMPLETE.
+// Only recheck the accepted files; do not emit UPLOAD for the rejected ZIP.
+func recheckZipAfterRejection(s *Session, bridge MasterBridge, dir string) {
+	if len(pendingZipUploads(dir)) != 0 {
+		return
 	}
-	return status.Present, status.Total
+	users, size, present, total, pending := zipRaceSnapshot(bridge, dir, false)
+	if pending || total <= 0 || present != total || !bridge.ClaimZipCompletion(dir, total, size) {
+		return
+	}
+	emitClaimedRaceEnd(s, dir, users, raceGroupsFromUsers(users, total), size, total, 0, 0, true)
+}
+
+func pendingZipUploads(dirPath string) map[string]bool {
+	dirPath = path.Clean(dirPath)
+	var uploading map[string]bool
+	transferPathReservationsMu.Lock()
+	for file, state := range activeUploadReservations {
+		if state.succeeded || path.Dir(file) != dirPath || !zipscript.IsZipPayloadName(file) {
+			continue
+		}
+		if uploading == nil {
+			uploading = make(map[string]bool)
+		}
+		uploading[path.Base(file)] = true
+	}
+	transferPathReservationsMu.Unlock()
+
+	return uploading
 }
 
 func sfvRaceCountsFromStatus(status ReleaseStatus) (present int, total int) {
@@ -604,22 +649,11 @@ func raceStatsForDir(bridge MasterBridge, cfg *Config, dirPath string) (users []
 		return nil, nil, 0, 0, 0
 	}
 	if useZipRaceMode(bridge, cfg, dirPath, "") {
-		entries := bridge.ListDir(dirPath)
-		status, ok := releaseStatusForDir(bridge, dirPath)
-		expected := 0
-		if ok && status.Kind == "zip" {
-			present, total = zipRaceCountsFromStatus(status)
-			expected = total
-		} else {
-			expected = zipscript.ZipExpectedPartsFromDIZ(zipBridge(bridge), dirPath, false)
-			present = zipscript.ZipDirPayloadCount(zipBridge(bridge).ListZipDirEntries(dirPath))
-			if expected > 0 {
-				total = expected
-			} else {
-				total = present
-			}
+		var pending bool
+		users, totalBytes, present, total, pending = zipRaceSnapshot(bridge, dirPath, false)
+		if pending && present >= total {
+			total = 0 // No COMPLETE status while additional parts are still being written.
 		}
-		users, totalBytes, _ = zipDirRaceStats(bridge, dirPath, entries, expected)
 		groups = raceGroupsFromUsers(users, total)
 		return users, groups, totalBytes, present, total
 	}
@@ -643,17 +677,7 @@ func populateUploadRaceData(bridge MasterBridge, cfg *Config, dirPath, fileName 
 		data["file_mbytes"] = mbString(fileSize)
 	}
 	if usesZip {
-		entries := bridge.ListDir(dirPath)
-		status, ok := releaseStatusForDir(bridge, dirPath)
-		expected := 0
-		presentCount := 0
-		if ok && status.Kind == "zip" {
-			presentCount, expected = zipRaceCountsFromStatus(status)
-		} else {
-			expected = zipscript.ZipExpectedPartsFromDIZ(zipBridge(bridge), dirPath, true)
-			presentCount = zipscript.ZipDirPayloadCount(zipBridge(bridge).ListZipDirEntries(dirPath))
-		}
-		users, totalBytes, _ := zipDirRaceStats(bridge, dirPath, entries, expected)
+		users, totalBytes, presentCount, expected, pending := zipRaceSnapshot(bridge, dirPath, true)
 		zipscript.CacheZipReleaseProgress(zipBridge(bridge), dirPath, presentCount, expected)
 		if presentCount > 0 {
 			raceDurationMs := bridge.GetRaceWallClockMilliseconds(dirPath)
@@ -699,7 +723,7 @@ func populateUploadRaceData(bridge MasterBridge, cfg *Config, dirPath, fileName 
 				data["leader_pct"] = fmt.Sprintf("%d", leader.Percent)
 				data["leader_speed"] = fmt.Sprintf("%.2fMB/s", leader.Speed/1024.0/1024.0)
 			}
-			return users, groups, totalBytes, totalFiles, raceDurationMs, raceCountsComplete(presentCount, expected)
+			return users, groups, totalBytes, totalFiles, raceDurationMs, !pending && raceCountsComplete(presentCount, expected)
 		}
 		return nil, nil, 0, 0, 0, false
 	}
@@ -847,8 +871,20 @@ func dirRaceProgress(bridge MasterBridge, cfg *Config, dirPath string) (totalByt
 	if bridge == nil || cfg == nil {
 		return 0, 0, 0
 	}
-	if !zipscript.RaceStatusEligibleDir(dirPath) || !zipscript.UsesRaceEntry(cfg.Zipscript, dirPath) {
+	rulePath := zipscript.StatusRulePath(cfg.Zipscript, dirPath)
+	if !zipscript.RaceStatusEligibleDir(dirPath) || !zipscript.UsesRaceEntry(cfg.Zipscript, rulePath) {
 		return 0, 0, 0
+	}
+	// Archived SFVs may have no cached CRCs after an external move. Only
+	// the listing uses file presence; race accounting stays CRC-verified.
+	if rulePath != dirPath && zipscript.UsesSFV(cfg.Zipscript, rulePath) {
+		if reader, ok := bridge.(interface {
+			ArchiveSFVStatus(string) (ReleaseStatus, bool)
+		}); ok {
+			if status, found := reader.ArchiveSFVStatus(dirPath); found && status.Kind == "sfv" && status.Total > 0 {
+				return status.TotalBytes, status.Present, status.Total
+			}
+		}
 	}
 	_, _, totalBytes, present, total = raceStatsForDir(bridge, cfg, dirPath)
 	return totalBytes, present, total
@@ -903,7 +939,7 @@ func listStatusAudioExtra(bridge MasterBridge, cfg *Config, dirPath string) stri
 	if !cfg.Zipscript.Enabled || !cfg.Zipscript.Audio.Enabled {
 		return ""
 	}
-	section, _ := zipscript.SectionInfoFromPath(dirPath)
+	section, _ := zipscript.SectionInfoFromPath(zipscript.StatusRulePath(cfg.Zipscript, dirPath))
 	switch strings.ToUpper(strings.TrimSpace(section)) {
 	case "MP3", "FLAC":
 	default:
@@ -977,10 +1013,14 @@ func shouldEmitZipRaceEnd(cfg *Config, dirPath, fileName string) bool {
 }
 
 func useZipRaceMode(bridge MasterBridge, cfg *Config, dirPath, fileName string) bool {
-	if cfg == nil || !zipscript.UsesZip(cfg.Zipscript, dirPath) {
+	rulePath := dirPath
+	if fileName == "" && cfg != nil {
+		rulePath = zipscript.StatusRulePath(cfg.Zipscript, dirPath)
+	}
+	if cfg == nil || !zipscript.UsesZip(cfg.Zipscript, rulePath) {
 		return false
 	}
-	if !zipscript.UsesSFV(cfg.Zipscript, dirPath) {
+	if !zipscript.UsesSFV(cfg.Zipscript, rulePath) {
 		return true
 	}
 	if zipscript.IsZipPayloadName(fileName) || zipscript.IsZipManifestName(fileName) {
@@ -1308,7 +1348,12 @@ func emitReleaseUploadEventAndRace(s *Session, bridge MasterBridge, in releaseUp
 
 	if useZipRaceMode(bridge, s.Config, in.UploadDir, in.FileName) {
 		if state.RaceComplete && state.RaceTotalFiles > 0 {
-			emitRaceEndAfter(s, in.UploadDir, state.RaceUsers, state.RaceGroups, state.RaceTotalBytes, state.RaceTotalFiles, state.RaceDurationMs, in.XferMs, zipscript.MediaInfoGraceDelayForDir(s.Config.Zipscript, in.UploadDir, in.FileName))
+			if delay := zipscript.MediaInfoGraceDelayForDir(s.Config.Zipscript, in.UploadDir, in.FileName); delay > 0 {
+				time.Sleep(delay)
+			}
+			if len(pendingZipUploads(in.UploadDir)) == 0 && bridge.ClaimZipCompletion(in.UploadDir, state.RaceTotalFiles, state.RaceTotalBytes) {
+				emitClaimedRaceEnd(s, in.UploadDir, state.RaceUsers, state.RaceGroups, state.RaceTotalBytes, state.RaceTotalFiles, state.RaceDurationMs, in.XferMs, true)
+			}
 		}
 		return
 	}

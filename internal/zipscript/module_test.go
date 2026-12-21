@@ -134,17 +134,17 @@ func TestStatusMarkersCanIgnoreNoSFVByReleaseName(t *testing.T) {
 			Enabled:        true,
 			NoSFVIndicator: "[no-sfv]-%0",
 			NFOIndicator:   "[no-nfo]-%0",
-			NoSFVIgnore:    []string{"*DIRFIX*"},
+			NoSFVIgnore:    []string{"*EXEMPT*"},
 		},
 	}
 
 	got := BuildStatusMarkerEntries(cfg, "/TV-DE", []StatusMarkerRelease{{
-		Name:      "Some.Show.S01E01.DIRFIX-GRP",
-		Path:      "/TV-DE/Some.Show.S01E01.DIRFIX-GRP",
+		Name:      "Some.Show.S01E01.EXEMPT-GRP",
+		Path:      "/TV-DE/Some.Show.S01E01.EXEMPT-GRP",
 		FileCount: 1,
 	}})
 
-	if len(got) != 1 || got[0].Name != "[no-nfo]-Some.Show.S01E01.DIRFIX-GRP" {
+	if len(got) != 1 || got[0].Name != "[no-nfo]-Some.Show.S01E01.EXEMPT-GRP" {
 		t.Fatalf("expected no-sfv marker ignored but no-nfo kept, got %#v", got)
 	}
 }
@@ -159,13 +159,13 @@ func TestStatusMarkersCanIgnoreNoSFVByPath(t *testing.T) {
 		Incomplete: IncompleteConfig{
 			Enabled:        true,
 			NoSFVIndicator: "[no-sfv]-%0",
-			NoSFVIgnore:    []string{"/TV-DE/*DIRFIX*"},
+			NoSFVIgnore:    []string{"/TV-DE/*EXEMPT*"},
 		},
 	}
 
 	got := BuildStatusMarkerEntries(cfg, "/TV-DE", []StatusMarkerRelease{{
-		Name:      "Some.Show.S01E01.DIRFIX-GRP",
-		Path:      "/TV-DE/Some.Show.S01E01.DIRFIX-GRP",
+		Name:      "Some.Show.S01E01.EXEMPT-GRP",
+		Path:      "/TV-DE/Some.Show.S01E01.EXEMPT-GRP",
 		FileCount: 1,
 	}})
 

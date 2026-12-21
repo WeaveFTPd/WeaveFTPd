@@ -361,6 +361,20 @@ func looksLikeYAMLACL(data []byte) bool {
 	return false
 }
 
+// AllowsRole evaluates a named role without granting any specific SITE command.
+func AllowsRole(path, role string, u *user.User) bool {
+	data, err := os.ReadFile(path)
+	if err != nil || u == nil || u.IsDisabled() {
+		return false
+	}
+	var file yamlStructuredRulesFile
+	if yaml.Unmarshal(data, &file) != nil {
+		return false
+	}
+	req, ok := resolveRoleRequirement(role, file.Roles, nil)
+	return ok && req != nil && checkRequirement(req, u)
+}
+
 func compileStructuredRules(file yamlStructuredRulesFile) ([]Rule, bool) {
 	if file.Rules.Kind == 0 {
 		return nil, false

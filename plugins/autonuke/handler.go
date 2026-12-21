@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"weaveftpd/internal/core"
+	"weaveftpd/internal/zipscript"
 	pluginpkg "weaveftpd/internal/plugin"
 )
 
@@ -323,7 +324,7 @@ func (h *Handler) expandPattern(pattern string) []releaseCandidate {
 }
 
 func (h *Handler) skipRelease(rel releaseCandidate) bool {
-	if strings.HasPrefix(rel.Name, h.cfg.NukedPrefix) {
+	if strings.HasPrefix(rel.Name, h.cfg.NukedPrefix) || zipscript.IsFixRelease(rel.Name) {
 		return true
 	}
 	if db, err := core.GetNukeHistoryDB(false); err == nil && db != nil {
@@ -333,6 +334,16 @@ func (h *Handler) skipRelease(rel releaseCandidate) bool {
 	}
 	nameLower := strings.ToLower(rel.Name)
 	for _, token := range h.excludeTokens() {
+		// Legacy defaults used substring matching, including group names and "Preview".
+		switch strings.ToLower(token) {
+		case "pre":
+			if containsFold(zipscript.ReleaseTags(rel.Name), "PRE") {
+				return true
+			}
+			continue
+		case "fix", ".fix.", "_fix_", "nfofix", "nfo.fix", "dirfix", "dir.fix", "samplefix", "sample.fix":
+			continue // Already checked as whole tags above.
+		}
 		if token != "" && strings.Contains(nameLower, strings.ToLower(token)) {
 			return true
 		}

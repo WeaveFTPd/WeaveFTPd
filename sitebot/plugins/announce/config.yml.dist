@@ -35,6 +35,7 @@ type_routes:
   # SPACEARCHIVE: ["#weaveftpd-archive"]
   # SPACEOFFSITE: ["#weaveftpd-archive"]
   # SPACEDELETE: ["#weaveftpd-archive"]
+  # SPACEDEBUG: ["#weaveftpd-staff-spam"]
 
 # Pretime rendering mode:
 #   newline = emit a second PRETiME line with OK/BAD

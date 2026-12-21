@@ -1,6 +1,7 @@
 package zipscript
 
 import (
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"log"
@@ -17,15 +18,19 @@ type ZipEntryInfo struct {
 	XferTime  int64
 }
 
+type ZipDIZStore interface {
+	GetFileSize(filePath string) int64
+	WriteFile(filePath string, data []byte) error
+	ReadFile(filePath string) ([]byte, error)
+}
+
 type ZipRuntimeBridge interface {
+	ZipDIZStore
+	CacheZipExpectedParts(dirPath string, expectedParts int, checksum uint32)
 	CheckZipIntegrity(filePath string) (bool, error)
 	DeleteFile(filePath string) error
-	GetFileSize(filePath string) int64
 	ReadZipEntry(filePath, entryName string) ([]byte, error)
-	WriteFile(filePath string, data []byte) error
 	GetZipExpectedParts(dirPath string) (int, bool)
-	ReadFile(filePath string) ([]byte, error)
-	CacheZipExpectedParts(dirPath string, expectedParts int, checksum uint32)
 	GetKnownChecksum(filePath string) (uint32, bool)
 	ListZipDirEntries(dirPath string) []ZipEntryInfo
 	SyncStatusMarkersForPath(dirPath string, triggerEvents bool)
@@ -50,6 +55,12 @@ func CheckUploadedZipIntegrity(bridge ZipRuntimeBridge, cfg Config, dirPath, fil
 		return false, nil
 	}
 	ok, err := bridge.CheckZipIntegrity(filePath)
+	if errors.Is(err, ErrForeignZIP) {
+		if deleteErr := bridge.DeleteFile(filePath); deleteErr != nil {
+			return true, fmt.Errorf("%w; cleanup failed: %v", err, deleteErr)
+		}
+		return true, err
+	}
 	if err != nil {
 		return false, err
 	}
@@ -59,6 +70,29 @@ func CheckUploadedZipIntegrity(bridge ZipRuntimeBridge, cfg Config, dirPath, fil
 	bridge.DeleteFile(filePath)
 	log.Printf("[MASTER-ZS] Zip integrity failed for %s - deleted", filePath)
 	return true, nil
+}
+
+// Pin the first verified DIZ before publishing a completed upload. All
+// slaves serving the directory must use the same reference.
+func CheckReleaseDIZ(bridge ZipDIZStore, dir string, diz []byte) error {
+	if len(diz) == 0 {
+		return nil
+	}
+	unlock := lockZipDIZ(dir)
+	defer unlock()
+	name := path.Join(dir, "file_id.diz")
+	if bridge.GetFileSize(name) >= 0 {
+		ref, err := bridge.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("read release DIZ: %w", err)
+		}
+		if ForeignZipDIZ(ref, diz) {
+			return ErrForeignZIP
+		}
+	} else if err := bridge.WriteFile(name, diz); err != nil {
+		return fmt.Errorf("save release DIZ: %w", err)
+	}
+	return nil
 }
 
 func RefreshZipDIZFromArchive(bridge ZipRuntimeBridge, dirPath, archivePath, fileName string) error {

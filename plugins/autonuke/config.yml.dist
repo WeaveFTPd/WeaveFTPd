@@ -88,19 +88,12 @@ sections:
 affils_dirs:
   - "/PRE"
 
-# Release names containing these substrings are skipped entirely.
+# FIX, DIRFIX, NFOFIX, SAMPLEFIX and related tags are handled automatically.
+# PRE matches a whole tag, not Preview. Other custom entries match substrings.
 exclude_name_contains:
   - "PRE"
-  - "nfofix"
-  - "nfo.fix"
   - "nfo.update"
-  - "dirfix"
-  - "dir.fix"
-  - "sample.fix"
-  - "samplefix"
   - "repack"
-  - ".fix."
-  - "_fix_"
   - "missing"
   - "COMPLETE"
 

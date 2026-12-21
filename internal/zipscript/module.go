@@ -310,7 +310,7 @@ func BuildStatusMarkerEntries(cfg Config, parentDir string, releases []StatusMar
 		if name == "" || releasePath == "/" {
 			continue
 		}
-		if !UsesReleaseCheckEntry(cfg, releasePath) || IsIgnoredReleaseSubdir(cfg, releasePath) {
+		if !UsesReleaseCheckEntry(cfg, releasePath) || IsIgnoredReleaseSubdir(cfg, releasePath) || IsFixRelease(name) {
 			continue
 		}
 
@@ -1066,6 +1066,7 @@ func ShowZipDIZOnCWDForDir(cfg Config, dirPath string) bool {
 }
 
 func RaceStatsOnCWDForDir(cfg Config, dirPath string) bool {
+	dirPath = StatusRulePath(cfg, dirPath)
 	if !cfg.Enabled {
 		return false
 	}
@@ -1091,6 +1092,28 @@ func RaceStatsOnSTORForDir(cfg Config, dirPath string) bool {
 	return false
 }
 
+// StatusRulePath maps archive listings to the original section rules only.
+// File lookups must still use the full archive path.
+func StatusRulePath(cfg Config, dirPath string) string {
+	if len(cfg.List.StatusPaths) == 0 || pathMatchesAny(dirPath, cfg.Sections.NoCheck) || UsesRaceEntry(cfg, dirPath) {
+		return dirPath
+	}
+	dir := path.Clean(dirPath)
+	for _, mapping := range cfg.List.StatusPaths {
+		if !path.IsAbs(mapping.Archive) || !path.IsAbs(mapping.Source) {
+			continue
+		}
+		prefix := strings.TrimSuffix(path.Clean(mapping.Archive), "/") + "/"
+		if len(dir) <= len(prefix) || !strings.EqualFold(dir[:len(prefix)], prefix) {
+			continue
+		}
+		if candidate := path.Join(mapping.Source, dir[len(prefix):]); UsesRaceEntry(cfg, candidate) {
+			return candidate
+		}
+	}
+	return dirPath
+}
+
 func ShowStatusBarForDir(cfg Config, dirPath string) bool {
 	if cfg.List.StatusBarEnabled == nil || !cfg.Enabled {
 		return false
@@ -1098,7 +1121,7 @@ func ShowStatusBarForDir(cfg Config, dirPath string) bool {
 	if !*cfg.List.StatusBarEnabled {
 		return false
 	}
-	return UsesRaceEntry(cfg, dirPath) || audioStatusBarEligibleDir(cfg, dirPath)
+	return UsesRaceEntry(cfg, StatusRulePath(cfg, dirPath)) || audioStatusBarEligibleDir(cfg, dirPath)
 }
 
 func StatusBarDirectoryForDir(cfg Config, dirPath string) bool {

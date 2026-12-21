@@ -234,6 +234,9 @@ func (p *NewsPlugin) parseShowArgs(args string) (int, string) {
 }
 
 func (p *NewsPlugin) canStaff(evt *event.Event) bool {
+	if evt.StaffDenied {
+		return false
+	}
 	channel := strings.ToLower(strings.TrimSpace(evt.Data["channel"]))
 	for _, ch := range p.staffChannels {
 		if strings.EqualFold(strings.TrimSpace(ch), channel) {

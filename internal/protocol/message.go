@@ -254,6 +254,7 @@ func (ar *AsyncResponseZipEntryContent) GetIndex() string { return ar.Index }
 type AsyncResponseZipIntegrity struct {
 	Index string
 	OK    bool
+	DIZ   []byte
 }
 
 func (ar *AsyncResponseZipIntegrity) GetIndex() string { return ar.Index }
