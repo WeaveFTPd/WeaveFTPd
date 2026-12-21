@@ -18,6 +18,8 @@ RUN CGO_ENABLED=1 GOOS=linux go build -trimpath \
 
 FROM golang:1.25-alpine AS sitebot-build
 WORKDIR /src/sitebot
+COPY go.mod go.sum /src/
+COPY internal /src/internal
 
 COPY sitebot/go.mod sitebot/go.sum ./
 RUN go mod download

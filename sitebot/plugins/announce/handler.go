@@ -5,6 +5,7 @@ import (
 	"log"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -416,6 +417,40 @@ func (p *AnnouncePlugin) sectionColor(section string, slot int) string {
 	return fallback
 }
 
+func (p *AnnouncePlugin) archiveMessage(kind string, v map[string]string) string {
+	section := strings.TrimSpace(v["orig_section"])
+	if section == "" {
+		section = v["section"]
+	}
+	p.addSectionPalette(v, section)
+	v["archive_section"] = section
+	if date := v["date_folder"]; len(date) == 4 || len(date) == 8 {
+		if _, err := strconv.ParseUint(date, 10, 32); err == nil {
+			v["archive_section"] += "/" + date
+		}
+	}
+	// Physical paths and disk labels belong only in the private preview.
+	v["archive_area"] = "ARCHIVE"
+	label := strings.ToUpper(v["destination_label"])
+	if kind == "SPACEOFFSITE" || strings.HasPrefix(label, "OFFSITE-") {
+		v["archive_area"] = "OFFSITE ARCHIVE"
+	} else if strings.HasPrefix(label, "INCOMING-") {
+		v["archive_area"] = "INCOMING"
+	}
+	v["archive_size"] = v["size_mb"] + " MB"
+	if mb, err := strconv.ParseFloat(v["size_mb"], 64); err == nil && mb >= 1024 {
+		v["archive_size"] = fmt.Sprintf("%.2f GB", mb/1024)
+	}
+	if v["ftp_date"] == "" {
+		v["ftp_date"] = "Unknown"
+	}
+	action := "ARCHIVING"
+	if kind == "SPACEDELETE" {
+		action = "DELETING"
+	}
+	return fmt.Sprintf("[SPACEKEEPER] %s [%s] %s | %s | %s | %s", action, v["archive_section"], v["relname"], v["archive_size"], v["ftp_date"], v["archive_area"])
+}
+
 func (p *AnnouncePlugin) render(key string, vars map[string]string, fallback string) string {
 	if p.theme != nil {
 		if raw, ok := p.theme.Announces[key]; ok && raw != "" {
@@ -737,6 +772,12 @@ func (p *AnnouncePlugin) OnEvent(evt *event.Event) ([]plugin.Output, error) {
 		}
 		templateKey := strings.ToUpper(strings.TrimSpace(vars["template"]))
 		if templateKey == "" {
+			templateKey = outType
+		}
+		switch outType {
+		case "SPACEARCHIVE", "SPACEOFFSITE", "SPACEDELETE":
+			message = p.archiveMessage(outType, vars)
+			vars["message"] = message
 			templateKey = outType
 		}
 		outs = append(outs, plugin.Output{Type: outType, Text: p.render(templateKey, vars, p.render("CUSTOM", vars, message))})

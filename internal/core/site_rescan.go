@@ -760,9 +760,7 @@ func rescanZipPostProcess(cfg *Config, bridge MasterBridge, dirPath string, opts
 			result.Errors = append(result.Errors, fmt.Sprintf("file_id.diz recover skipped: %v", err))
 		}
 	}
-	dirEntries := bridge.ListDir(dirPath)
-	if expected := zipscript.ZipExpectedPartsFromDIZ(zipBridge(bridge), dirPath, true); expected > 0 {
-		_, _, present := zipDirRaceStats(bridge, dirPath, dirEntries, expected)
+	if _, _, present, expected, _ := zipRaceSnapshot(bridge, dirPath, true); expected > 0 {
 		zipscript.CacheZipReleaseProgress(zipBridge(bridge), dirPath, present, expected)
 	}
 	return result

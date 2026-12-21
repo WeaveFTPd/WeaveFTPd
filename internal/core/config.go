@@ -251,6 +251,11 @@ func LoadConfig(filePath string) (*Config, error) {
 	if err := resolvePluginConfigFiles(cfg.Mode, cfg.Plugins, filepath.Dir(filePath)); err != nil {
 		return nil, err
 	}
+	if cfg.Mode != "slave" {
+		if err := loadArchiveViews(cfg); err != nil {
+			return nil, err
+		}
+	}
 	cfg.Version = versionfile.Load(filePath, cfg.Version)
 	if !cfg.LogConsole {
 		raw := map[string]interface{}{}

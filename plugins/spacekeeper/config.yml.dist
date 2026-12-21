@@ -1,5 +1,44 @@
 # This file holds spacekeeper settings only.
 # Enable/disable the daemon plugin from etc/config.yml -> plugins.spacekeeper.
+#
+# Archive listings (virtual FTP paths, never physical disk paths):
+# Add show_status: true to an archive_oldest rule with one source pattern.
+# paths: ["/foreign/tv/*"] + destination: /vault/tv makes /vault/tv/Show
+# use /foreign/tv/Show rules for COMPLETE, missing files and race stats.
+# For paths: ["/music/*/*"] use destination_dated: true to retain the date.
+# Works in dry_run too. Only existing files and race metadata are displayed.
+#
+# External mover? No archive_oldest rule is needed. Replace [] with:
+# archive_views:
+#   - {destination: "/vault", source: "/"}
+#   - {destination: "/vault", source: "/foreign"}
+# These views also work when the mover plugin is disabled. No data is moved.
+archive_views: []
+
+# For a Linux multi-disk pool start from archive-pool.yml.example INSTEAD
+# of the rules below. Test with dry_run: true. Use absolute physical paths
+# reported by that slave. roots must be distinct, mounted filesystems sharing
+# the virtual mount_path. An unavailable member blocks the simulation.
+# All rules use the same slave, watch_mount_path, trigger and target.
+# Live mode requires explicit execute: true and no comparison inventory.
+# With debug: true route SPACEDEBUG to a private sitebot type_routes channel.
+# archive_pool:
+#   execute: false
+#   source_root: /storage/incoming
+#   mount_path: /vault
+#   roots: [/storage/disk-a, /storage/disk-b]
+#   batch_size: 10
+#   parallel_copies: 1  # set 2 for two distinct filesystems, batch_size >= 2
+#   reserve_gb: 20       # GiB left free on each destination
+#   turbo_below_gb: 350
+#   turbo_parallel_copies: 4  # optional, requires 4 roots and batch_size >= 4
+#   prefer_min_mb: 500  # decimal MB, only in turbo mode
+#   prefer_max_mb: 5000
+#   protect_days: 2     # protect today and yesterday in dated sections
+#   # Optional read-only SQLite comparison index instead of directory scans.
+#   # Requires incoming_releases, archive_releases, offsite_archive_releases
+#   # and archive_copy_jobs; timestamps in milliseconds.
+#   # inventory_db: /storage/state/inventory.sqlite
 
 # Spacekeeper watches reported free space on specific slaves and deletes the
 # oldest matching releases when a slave drops under the configured threshold.

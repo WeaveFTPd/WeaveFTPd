@@ -1968,7 +1968,8 @@ func (sm *SlaveManager) syncMissingMarkersAfterRemerge(rs *RemoteSlave, dirPath 
 	if sm == nil || rs == nil || len(sfvMap) == 0 {
 		return
 	}
-	if !zipscript.ShowMissingFilesForDir(sm.statusMarkerConfig().Zipscript, dirPath) {
+	cfg := sm.statusMarkerConfig().Zipscript
+	if !zipscript.ShowMissingFilesForDir(cfg, zipscript.StatusRulePath(cfg, dirPath)) {
 		return
 	}
 	status, ok := sm.vfs.GetReleaseStatus(dirPath)

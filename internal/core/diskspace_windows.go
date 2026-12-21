@@ -4,7 +4,7 @@ package core
 
 import "golang.org/x/sys/windows"
 
-func freeSpaceMBForPath(path string) (uint64, bool) {
+func freeSpaceBytesForPath(path string) (int64, bool) {
 	ptr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, false
@@ -13,5 +13,5 @@ func freeSpaceMBForPath(path string) (uint64, bool) {
 	if err := windows.GetDiskFreeSpaceEx(ptr, &free, &total, &totalFree); err != nil {
 		return 0, false
 	}
-	return free / 1024 / 1024, true
+	return int64(free), true
 }

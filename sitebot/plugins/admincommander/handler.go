@@ -17,14 +17,16 @@ import (
 )
 
 type Plugin struct {
-	host        string
-	port        int
-	user        string
-	password    string
-	useTLS      bool
-	insecure    bool
-	timeout     time.Duration
-	replyTarget string
+	staffUsersDir string
+	addGroups     map[string]bool
+	host          string
+	port          int
+	user          string
+	password      string
+	useTLS        bool
+	insecure      bool
+	timeout       time.Duration
+	replyTarget   string
 
 	staffChannels []string
 	staffHosts    []string
@@ -57,6 +59,11 @@ func (p *Plugin) Initialize(config map[string]interface{}) error {
 	}
 
 	cfg := plugin.ConfigSection(config, "admin_commander")
+	p.addGroups = make(map[string]bool)
+	for _, group := range plugin.ToStringSlice(cfg["gadduser_groups"], nil) {
+		p.addGroups[strings.ToUpper(strings.TrimSpace(group))] = true
+	}
+	p.staffUsersDir, _ = stringConfig(cfg, config, "staff_users_dir", "admin_commander_staff_users_dir")
 	if s, ok := stringConfig(cfg, config, "host", "admin_commander_host"); ok && strings.TrimSpace(s) != "" {
 		p.host = strings.TrimSpace(s)
 	}
@@ -125,6 +132,13 @@ func (p *Plugin) OnEvent(evt *event.Event) ([]plugin.Output, error) {
 	}
 
 	if !p.canStaff(evt) {
+		if evt.StaffDenied && evt.InvitedUser == "" {
+			for _, ch := range p.staffChannels {
+				if strings.EqualFold(ch, evt.Data["channel"]) {
+					return p.reply(evt, "ADMIN: No active FTP link. Use SITE INVITE "+evt.User+" on FTP, then retry here."), nil
+				}
+			}
+		}
 		return p.reply(evt, p.render("ADMINCMD_DENIED", map[string]string{"user": evt.User}, "ADMIN: staff command only.")), nil
 	}
 	siteArgs = normalizeSiteArgs(siteArgs)
@@ -141,6 +155,20 @@ func (p *Plugin) OnEvent(evt *event.Event) ([]plugin.Output, error) {
 		return p.reply(evt, p.render("ADMINCMD_BLOCKED", map[string]string{"command": siteCommand}, fmt.Sprintf("ADMIN: SITE %s is not allowed.", siteCommand))), nil
 	}
 
+	if p.staffUsersDir != "" && (siteCommand == "GADDUSER" || siteCommand == "ADDAFFIL") {
+		if err := p.checkGroupCommand(strings.Fields(siteArgs)); err != nil {
+			return p.reply(evt, "ADMIN: "+err.Error()), nil
+		}
+	}
+	if p.staffUsersDir != "" && (siteCommand == "ADDIP" || siteCommand == "ADDUSER" || siteCommand == "GADDUSER") {
+		fields := strings.Fields(siteArgs)
+		if len(fields) < 3 {
+			return p.reply(evt, "ADMIN: Missing account or arguments."), nil
+		}
+		if err := plugin.CheckStaffTarget(p.staffUsersDir, fields[1], siteCommand != "ADDIP"); err != nil {
+			return p.reply(evt, "ADMIN: "+err.Error()), nil
+		}
+	}
 	responseLines, err := p.runSITE(siteArgs)
 	response := responseText(responseLines)
 	vars := map[string]string{
@@ -412,6 +440,9 @@ func (p *Plugin) allowedCommand(command string) bool {
 }
 
 func (p *Plugin) canStaff(evt *event.Event) bool {
+	if evt.StaffDenied {
+		return false
+	}
 	channel := strings.ToLower(strings.TrimSpace(evt.Data["channel"]))
 	for _, ch := range p.staffChannels {
 		if strings.EqualFold(strings.TrimSpace(ch), channel) {

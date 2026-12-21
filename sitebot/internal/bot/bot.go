@@ -33,6 +33,7 @@ import (
 )
 
 type Bot struct {
+	staffSessions staffSessions
 	Config      *Config
 	IRC         *irc.Bot
 	Plugins     *plugin.Manager
@@ -405,6 +406,7 @@ func uniqueChannels(cfg *Config) []string {
 func (b *Bot) listenIRC() {
 	var registeredOnce sync.Once
 	handler := func(line string) {
+		b.observeStaff(line)
 		b.handleOperReply(line)
 		b.handleChannelModes(line)
 		if strings.Contains(line, " 004 ") || strings.Contains(line, " 376 ") || strings.Contains(line, " 422 ") {
@@ -430,6 +432,7 @@ func (b *Bot) listenIRC() {
 			return
 		}
 		if evt := b.commandEventFromPrivmsg(line); evt != nil {
+			evt.InvitedUser = b.staffSessions.lookup(evt.User, evt.Data["host"])
 			select {
 			case b.EventChan <- evt:
 			case <-b.Done:
@@ -456,7 +459,7 @@ func parseIRCIncomingMessage(line, command string) (*ircIncomingMessage, bool) {
 	}
 	withoutPrefix := strings.TrimPrefix(line, ":")
 	prefix, rest, ok := strings.Cut(withoutPrefix, token)
-	if !ok {
+	if !ok || strings.ContainsAny(prefix, " \t") {
 		return nil, false
 	}
 	sender := prefix
@@ -785,6 +788,9 @@ func nonEmptyChannels(channels []string) []string {
 	return out
 }
 func (b *Bot) handleEvent(evt *event.Event) {
+	if evt.Type == event.EventCommand && b.Config.StaffACL != nil {
+		evt.StaffDenied = !b.Config.StaffACL.allowed(evt.InvitedUser)
+	}
 	// INVITE events still send IRC invites directly, but plugins may observe
 	// them too for side effects such as FTP-user to IRC-nick mapping.
 	if evt.Type == event.EventInvite {
@@ -1088,6 +1094,9 @@ func (b *Bot) controlSettings() controlConfig {
 }
 
 func (b *Bot) controlCanStaff(evt *event.Event, cfg controlConfig) bool {
+	if evt.StaffDenied {
+		return false
+	}
 	channel := strings.ToLower(strings.TrimSpace(evt.Data["channel"]))
 	for _, ch := range cfg.StaffChannels {
 		if strings.EqualFold(strings.TrimSpace(ch), channel) {
@@ -1187,7 +1196,11 @@ func (b *Bot) handleInviteEvent(evt *event.Event) {
 		}
 		return
 	}
-	for _, ch := range strings.Split(channels, ",") {
+	targets := strings.Split(channels, ",")
+	if cfg := b.Config.StaffACL; cfg != nil {
+		targets = b.staffInvite(cfg, evt, nick, targets)
+	}
+	for _, ch := range targets {
 		ch = strings.TrimSpace(ch)
 		if ch == "" {
 			continue

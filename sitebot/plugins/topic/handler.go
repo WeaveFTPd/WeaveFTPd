@@ -136,6 +136,9 @@ func (p *Plugin) targetAllowed(target string) bool {
 }
 
 func (p *Plugin) canStaff(evt *event.Event) bool {
+	if evt.StaffDenied {
+		return false
+	}
 	channel := strings.ToLower(strings.TrimSpace(evt.Data["channel"]))
 	for _, ch := range p.staffChannels {
 		if strings.EqualFold(strings.TrimSpace(ch), channel) {

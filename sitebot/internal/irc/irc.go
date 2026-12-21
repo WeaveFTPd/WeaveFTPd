@@ -1,6 +1,7 @@
 package irc
 
 import (
+	"bufio"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -308,28 +309,26 @@ func (b *Bot) HandleKeyExchange(sender, target, msg string) (bool, error) {
 }
 
 func (b *Bot) Listen(handler func(string)) error {
-	buf := make([]byte, 2048)
-	for {
-		n, err := b.Conn.Read(buf)
-		if err != nil {
-			b.Connected = false
-			return err
+	// TCP reads can split even a single QUIT or NICK event.
+	scanner := bufio.NewScanner(b.Conn)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			continue
 		}
-		for _, line := range strings.Split(string(buf[:n]), "\r\n") {
-			if line == "" {
-				continue
-			}
-			if b.Debug {
-				log.Printf("[IRC] << %s", line)
-			}
-			if strings.HasPrefix(line, "PING") {
-				parts := strings.Split(line, " ")
-				_ = b.SendRaw(fmt.Sprintf("PONG %s", parts[1]))
-				continue
-			}
-			handler(line)
+		if b.Debug {
+			log.Printf("[IRC] << %s", line)
 		}
+		if strings.HasPrefix(line, "PING") {
+			if _, payload, ok := strings.Cut(line, " "); ok {
+				_ = b.SendRaw("PONG " + payload)
+			}
+			continue
+		}
+		handler(line)
 	}
+	b.Connected = false
+	return scanner.Err()
 }
 func (b *Bot) Close() error {
 	if b.Conn != nil {

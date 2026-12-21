@@ -34,6 +34,7 @@ type VFSFile struct {
 	Seen         bool   // Used to detect and purge deleted ghost files
 	XferTime     int64  // transfer time in milliseconds (for speed calc)
 	Checksum     uint32 // CRC32 from transfer
+	ZipPending   bool   // Transfer ended, but the slave has not confirmed ZIP integrity.
 }
 
 // VFSDirMeta holds per-directory metadata cached on the VFS (like drftpd's pluginMetaData).
@@ -45,6 +46,7 @@ type VFSDirMeta struct {
 	SFVAllowWithoutFile bool              // compatibility for direct test metadata injection
 	ZipExpectedParts    int
 	ZipDIZChecksum      uint32
+	ZipCompleteClaimed  bool
 	RequestEntries      []plugin.RequestRecord
 	RequestFillEntries  []plugin.RequestFillRecord
 
@@ -87,6 +89,7 @@ func copyVFSDirMeta(meta *VFSDirMeta) *VFSDirMeta {
 		SFVAllowWithoutFile: meta.SFVAllowWithoutFile,
 		ZipExpectedParts:    meta.ZipExpectedParts,
 		ZipDIZChecksum:      meta.ZipDIZChecksum,
+		ZipCompleteClaimed:  meta.ZipCompleteClaimed,
 	}
 	if len(meta.SFVEntries) > 0 {
 		cp.SFVEntries = make(map[string]uint32, len(meta.SFVEntries))
@@ -213,6 +216,9 @@ func (vfs *VirtualFileSystem) AddFile(path string, file VFSFile) {
 		}
 	}
 	if existing := vfs.files[path]; existing != nil {
+		if existing.ZipPending && file.XferTime == 0 && file.Checksum == 0 {
+			file.ZipPending = true // A remerge is not proof of ZIP integrity.
+		}
 		if isWeakMetadataValue(file.Owner) && !isWeakMetadataValue(existing.Owner) {
 			file.Owner = existing.Owner
 		}
@@ -278,6 +284,21 @@ func (vfs *VirtualFileSystem) UpdateFileVerification(path string, checksum uint3
 	vfs.invalidateRaceCachesForPathLocked(path)
 	vfs.markPersistDirtyLocked()
 	return true
+}
+
+func (vfs *VirtualFileSystem) finishZipValidation(name string, checked *VFSFile) {
+	vfs.mu.Lock()
+	defer vfs.mu.Unlock()
+	name = cleanVFSPath(name)
+	f := vfs.files[name]
+	if f == nil || !f.ZipPending || f.Size != checked.Size || f.Checksum != checked.Checksum || f.SlaveName != checked.SlaveName {
+		return
+	}
+	cp := *f
+	cp.ZipPending = false
+	vfs.files[name] = &cp
+	vfs.invalidateRaceCachesForPathLocked(name)
+	vfs.markPersistDirtyLocked()
 }
 
 func (vfs *VirtualFileSystem) UpdateFileTransferSize(path string, sizeBytes int64) bool {
@@ -881,6 +902,10 @@ func isChecksumVerified(expected, actual uint32) bool {
 }
 
 func (vfs *VirtualFileSystem) GetReleaseStatus(dirPath string) (core.ReleaseStatus, bool) {
+	return vfs.releaseStatus(dirPath, nil)
+}
+
+func (vfs *VirtualFileSystem) releaseStatus(dirPath string, archivePending func(string) bool) (core.ReleaseStatus, bool) {
 	vfs.mu.RLock()
 	defer vfs.mu.RUnlock()
 
@@ -936,7 +961,8 @@ func (vfs *VirtualFileSystem) GetReleaseStatus(dirPath string) (core.ReleaseStat
 			key := raceFileKey(sfvFile)
 			expectedFiles = append(expectedFiles, sfvFile)
 			f := presentFiles[key]
-			if f == nil {
+			if f == nil || (archivePending != nil && (f.Size <= 0 || f.IsSymlink || f.VirtualOnly ||
+				presentFiles[key+"-missing"] != nil || archivePending(f.Path) || vfs.isHiddenPathLocked(f.Path))) {
 				missingFiles = append(missingFiles, sfvFile)
 				continue
 			}
@@ -967,7 +993,7 @@ func (vfs *VirtualFileSystem) GetReleaseStatus(dirPath string) (core.ReleaseStat
 				continue
 			}
 			name := strings.TrimSpace(pathpkg.Base(child.Path))
-			if strings.HasPrefix(name, ".") || !zipscript.IsZipPayloadName(name) {
+			if child.ZipPending || child.Size <= 0 || strings.HasPrefix(name, ".") || !zipscript.IsZipPayloadName(name) {
 				continue
 			}
 			status.Present++
@@ -1621,6 +1647,7 @@ func (vfs *VirtualFileSystem) CacheZipExpectedParts(dirPath string, expected int
 	dirPath = cleanVFSPath(dirPath)
 	if expected <= 0 {
 		if meta := vfs.dirMeta[dirPath]; meta != nil {
+			meta.ZipCompleteClaimed = false
 			meta.ZipExpectedParts = 0
 			meta.ZipDIZChecksum = 0
 			vfs.invalidateRaceCacheLocked(dirPath)
@@ -1648,12 +1675,48 @@ func (vfs *VirtualFileSystem) clearZipMetaLocked(dirPath string) {
 	if meta == nil {
 		return
 	}
+	meta.ZipCompleteClaimed = false
 	meta.ZipExpectedParts = 0
 	meta.ZipDIZChecksum = 0
 	vfs.invalidateRaceCacheLocked(dirPath)
 	if meta.SFVEntries == nil && len(meta.RequestEntries) == 0 && len(meta.RequestFillEntries) == 0 {
 		delete(vfs.dirMeta, dirPath)
 	}
+}
+
+// Atomically reject stale post-hook snapshots and duplicate notifications.
+// The claim follows the DIZ metadata, not fluctuating transfer sizes.
+func (vfs *VirtualFileSystem) claimZipCompletion(dirPath string, expected int, bytes int64) bool {
+	vfs.mu.Lock()
+	defer vfs.mu.Unlock()
+	dirPath = cleanVFSPath(dirPath)
+	total, ok := vfs.getZipExpectedPartsLocked(dirPath)
+	if !ok || total != expected || vfs.dirMeta[dirPath].ZipCompleteClaimed {
+		return false
+	}
+	present := 0
+	var size int64
+	for file := range vfs.children[dirPath] {
+		f := vfs.files[file]
+		if f == nil || f.IsDir || f.IsSymlink || vfs.isHiddenPathLocked(file) {
+			continue
+		}
+		name := pathpkg.Base(file)
+		if strings.HasPrefix(name, ".") || !zipscript.IsZipPayloadName(name) {
+			continue
+		}
+		if f.ZipPending || f.Size <= 0 {
+			return false
+		}
+		present++
+		size += f.Size
+	}
+	if present < total || size != bytes {
+		return false
+	}
+	vfs.dirMeta[dirPath].ZipCompleteClaimed = true
+	vfs.markPersistDirtyLocked()
+	return true
 }
 
 func (vfs *VirtualFileSystem) GetZipExpectedParts(dirPath string) (int, bool) {
@@ -2396,7 +2459,7 @@ func (vfs *VirtualFileSystem) computeZipRaceStateFilteredLocked(dirPath string, 
 			continue
 		}
 		name := strings.TrimSpace(pathpkg.Base(childPath))
-		if strings.HasPrefix(name, ".") || !zipscript.IsZipPayloadName(name) {
+		if f.ZipPending || f.Size <= 0 || strings.HasPrefix(name, ".") || !zipscript.IsZipPayloadName(name) {
 			continue
 		}
 		if excludeKeys[raceFileKey(name)] {

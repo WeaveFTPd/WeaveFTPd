@@ -359,24 +359,39 @@ tls_exempt_users:    []        # Optional plaintext bypass for trusted local use
 #  Limits + credits
 # =============================================================================
 creditcheck:     true           # Enforce user credit/ratio rules on downloads
+# Optional path-based credits (built into the server; no PRE plugin required).
+# Replace the empty list below with ONE credit_rules block like the example.
+# path: absolute FTP directory, including its descendants. No wildcards.
+# The most specific matching path wins; rules do not inherit parent settings.
+# freeleech: true skips download credit checks and deductions, not access
+# checks or traffic statistics. Default: false.
+# upload_ratio: credits earned per byte uploaded (nonnegative integer).
+# Omit to use the user's ratio. Zero awards no regular upload credits.
+# SITE PRE rewards are configured separately via the affil's credit_ratio.
+credit_rules: []
+# credit_rules:
+#   - path: "/PRE"
+#     freeleech: true           # Free downloads; normal upload credits.
+#   - path: "/PRE/PAID"
+#     freeleech: false          # Normal download credit policy here.
+#   - path: "/MP3"
+#     upload_ratio: 3           # Earn 3 bytes of credit per byte uploaded.
+#   - path: "/FREE"
+#     freeleech: true
+#     upload_ratio: 0           # Free downloads and no upload credits.
+
 free_space_mb:   2048           # Reject uploads when free space drops below this
 max_connections: 300            # Global concurrent FTP session cap
 login_timeout: 60               # Seconds before authentication; -1 disables
 idle_timeout: 900               # Idle control seconds; running transfers are excluded
 restrict_data_peer: false       # true rejects third-party data IPs (disables FXP).
                                 # Restricted passive transfers use the master proxy.
-credit_rules: []                # Most specific path wins; omitted ratio uses user's ratio.
 ident_enabled: false           # Lookup TCP ident only when an ident-specific mask requires it.
 ident_timeout: 3               # Total lookup timeout, seconds (max 30).
 trusted_bouncers: []           # Explicit IP/CIDR only. These peers MUST send IDNT before USER.
 # trusted_bouncers: ["192.0.2.10/32"]
 # Non-wildcard ident masks fail closed if ident is unavailable; *@ip needs no lookup.
 # IDNT is accepted only once before USER, never from unlisted peers. Hostname is not trusted.
-# credit_rules:
-#   - path: "/FREE"
-#     freeleech: true           # Traffic still counted; download access rules still apply.
-#   - path: "/MP3"
-#     upload_ratio: 3           # 0 gives no upload credits; does not change user's ratio.
 
 
 # =============================================================================
@@ -504,6 +519,8 @@ zipscript:
     cwd_diz_info: true         # show file_id.diz text on CWD in ZIP releases
 
   list:
+    # Archive banners: configure show_status or archive_views in
+    # plugins/spacekeeper/config.yml, alongside the archive destinations.
     statusbar_enabled: true    # enable zipscript status rows in listings
     statusbar_directory: true  # render the status row like a directory; false makes it look like a file
     missing_files_enabled: true # show virtual missing-file rows in listings

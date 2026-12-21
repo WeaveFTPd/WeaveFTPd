@@ -20,6 +20,7 @@ import (
 	"weaveftpd/internal/netutil"
 	"weaveftpd/internal/plugin"
 	"weaveftpd/internal/protocol"
+	"weaveftpd/internal/zipscript"
 )
 
 // Bridge implements core.MasterBridge by wrapping a SlaveManager.
@@ -565,12 +566,13 @@ func pendingUploadEntry(pu pendingUpload) core.MasterFileEntry {
 		modTime = time.Now().Unix()
 	}
 	return core.MasterFileEntry{
-		Name:    path.Base(pu.path),
-		Size:    1,
-		ModTime: modTime,
-		Owner:   owner,
-		Group:   group,
-		Slave:   pu.slaveName,
+		Name:          path.Base(pu.path),
+		UploadPending: true,
+		Size:          1,
+		ModTime:       modTime,
+		Owner:         owner,
+		Group:         group,
+		Slave:         pu.slaveName,
 	}
 }
 
@@ -715,17 +717,18 @@ func masterEntryFromVFSFile(f *VFSFile) core.MasterFileEntry {
 		return core.MasterFileEntry{}
 	}
 	return core.MasterFileEntry{
-		Name:       path.Base(f.Path),
-		Size:       f.Size,
-		IsDir:      f.IsDir,
-		IsSymlink:  f.IsSymlink,
-		LinkTarget: f.LinkTarget,
-		Mode:       f.Mode,
-		ModTime:    f.LastModified,
-		Owner:      f.Owner,
-		Group:      f.Group,
-		Slave:      f.SlaveName,
-		XferTime:   f.XferTime,
+		Name:          path.Base(f.Path),
+		UploadPending: f.ZipPending,
+		Size:          f.Size,
+		IsDir:         f.IsDir,
+		IsSymlink:     f.IsSymlink,
+		LinkTarget:    f.LinkTarget,
+		Mode:          f.Mode,
+		ModTime:       f.LastModified,
+		Owner:         f.Owner,
+		Group:         f.Group,
+		Slave:         f.SlaveName,
+		XferTime:      f.XferTime,
 	}
 }
 
@@ -963,6 +966,7 @@ func (b *Bridge) UploadFile(filePath string, clientData net.Conn, owner, group s
 
 	// Add file to VFS with transfer timing and checksum
 	b.sm.GetVFS().AddFile(filePath, VFSFile{
+		ZipPending:   b.needsZipValidation(filePath),
 		Path:         filePath,
 		Size:         finalSize,
 		IsDir:        false,
@@ -1239,6 +1243,11 @@ func (b *Bridge) VFSMoveOnly(from, to, slaveName string) error {
 		parentSlave = slaveName
 	}
 	b.ensureVFSParents(to, parentSlave)
+	if file.IsDir && b.nukeDB != nil {
+		if err := b.nukeDB.MoveActivePath(from, to); err != nil {
+			return fmt.Errorf("move active nuke information: %w", err)
+		}
+	}
 	if slaveName != "" {
 		vfs.RelocateFile(from, to, slaveName)
 	} else {
@@ -1959,7 +1968,13 @@ func (b *Bridge) ReadZipEntry(archivePath, entryName string) ([]byte, error) {
 	return nil, fmt.Errorf("file not found: %s", archivePath)
 }
 
+func (b *Bridge) needsZipValidation(filePath string) bool {
+	return zipscript.IsZipRecoverableArchiveName(filePath) &&
+		zipscript.CheckZipIntegrityForDir(b.sm.statusMarkerConfig().Zipscript, path.Dir(filePath))
+}
+
 func (b *Bridge) CheckZipIntegrity(archivePath string) (bool, error) {
+	file := b.sm.GetVFS().GetFile(archivePath)
 	candidates, candidateErr := b.candidateSlavesForPath(archivePath)
 	if candidateErr != nil {
 		return false, candidateErr
@@ -1982,6 +1997,12 @@ func (b *Bridge) CheckZipIntegrity(archivePath string) (bool, error) {
 			continue
 		}
 		if zr, ok := resp.(*protocol.AsyncResponseZipIntegrity); ok {
+			if zr.OK && file != nil && file.ZipPending {
+				if err := zipscript.CheckReleaseDIZ(b, path.Dir(archivePath), zr.DIZ); err != nil {
+					return false, err
+				}
+				b.sm.GetVFS().finishZipValidation(archivePath, file)
+			}
 			return zr.OK, nil
 		}
 		lastErr = fmt.Errorf("%s: unexpected response type: %T", slave.Name(), resp)
@@ -2656,11 +2677,22 @@ func (b *Bridge) GetSFVData(dirPath string) map[string]uint32 {
 	return meta.SFVEntries
 }
 
+func (b *Bridge) ArchiveSFVStatus(dirPath string) (core.ReleaseStatus, bool) {
+	return b.sm.GetVFS().releaseStatus(dirPath, func(file string) bool {
+		_, pending := b.pendingUploadForPath(file)
+		return pending
+	})
+}
+
 func (b *Bridge) GetReleaseStatus(dirPath string) (core.ReleaseStatus, bool) {
 	if b == nil || b.sm == nil || b.sm.GetVFS() == nil {
 		return core.ReleaseStatus{}, false
 	}
 	return b.sm.GetVFS().GetReleaseStatus(dirPath)
+}
+
+func (b *Bridge) ClaimZipCompletion(dirPath string, expected int, bytes int64) bool {
+	return b.sm.GetVFS().claimZipCompletion(dirPath, expected, bytes)
 }
 
 func (b *Bridge) GetZipExpectedParts(dirPath string) (int, bool) {
@@ -2885,6 +2917,7 @@ func (b *Bridge) SlaveReceivePassthrough(filePath string, transferIdx int32, sla
 		Owner:        owner,
 		Group:        group,
 		XferTime:     status.Elapsed,
+		ZipPending:   b.needsZipValidation(filePath),
 		Checksum:     finalChecksum,
 		Seen:         true,
 	})
@@ -3026,6 +3059,7 @@ func (b *Bridge) SlaveConnectAndReceive(filePath, remoteAddr, owner, group strin
 		Owner:        owner,
 		Group:        group,
 		XferTime:     status.Elapsed,
+		ZipPending:   b.needsZipValidation(filePath),
 		Checksum:     finalChecksum,
 		Seen:         true,
 	})

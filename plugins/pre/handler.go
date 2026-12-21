@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -19,6 +20,8 @@ import (
 )
 
 type Plugin struct {
+	bwMu            sync.Mutex
+	windows         map[string]*bwWindow
 	svc             *plugin.Services
 	base            string
 	sections        []string
@@ -60,11 +63,6 @@ type permissionRule struct {
 	Type     string `yaml:"type"`
 	Path     string `yaml:"path"`
 	Required string `yaml:"required"`
-}
-
-type userSnapshot struct {
-	Bytes int64
-	Files int
 }
 
 type affilMatch struct {
@@ -147,10 +145,6 @@ func (p *Plugin) Init(svc *plugin.Services, cfg map[string]interface{}) error {
 	}
 	return nil
 }
-
-func (p *Plugin) OnEvent(evt *plugin.Event) error { return nil }
-
-func (p *Plugin) Stop() error { return nil }
 
 func (p *Plugin) SiteCommands() []string { return []string{"PRE", "ADDAFFIL", "DELAFFIL", "AFFILS"} }
 
@@ -249,6 +243,7 @@ func (p *Plugin) HandleSiteCommand(ctx plugin.SiteContext, command string, args 
 		ctx.Reply("550 PRE move failed: %v\r\n", err)
 		return true
 	}
+	window := p.openWindow(dst)
 	preOwner, preGroup := p.preReleaseOwnerGroup(match.rule.Group)
 	if err := p.svc.Bridge.ScrubReleaseRaceMetadata(dst, preOwner, preGroup); err != nil {
 		p.logf("could not scrub PRE metadata for %s: %v", dst, err)
@@ -278,7 +273,7 @@ func (p *Plugin) HandleSiteCommand(ctx plugin.SiteContext, command string, args 
 		p.emit("PREMOVIEINFO", dst, relname, canonicalSection, totalBytes, 0, eventData)
 	}
 
-	go p.runBWSampler(dst, relname, canonicalSection, match.rule.Group)
+	go p.runBWSampler(window, dst, relname, canonicalSection, match.rule.Group)
 
 	if creditAwarded > 0 {
 		ctx.Reply("200 %s pre'd to %s successfully. Rewarded %d credits.\r\n", relname, dst, creditAwarded)
@@ -619,106 +614,24 @@ func (p *Plugin) childDirExists(parent, name string) bool {
 	return false
 }
 
-func (p *Plugin) runBWSampler(dst, relname, section, group string) {
-	duration := p.bwDuration
-	if duration <= 0 {
-		duration = 30
-	}
-	intervalMs := p.bwIntervalMs
-	if intervalMs <= 0 {
-		intervalMs = 500
-	}
-	poll := time.Duration(intervalMs) * time.Millisecond
-	slots := (duration * 1000) / intervalMs
-	if slots < 1 {
-		slots = 1
-	}
-
-	caps := []int{2, 3, 5, 10, 10}
-	perSec := make([]int64, slots+1)
-	type userAgg struct {
-		peakBps int64
-		sumBps  int64
-		samples int
-		bytes   int64
-		files   int
-	}
-	userAggs := map[string]*userAgg{}
-	prev := map[string]userSnapshot{}
-	idleSlots := 0
-	hadActivity := false
-	const idleBreak = 20
-
-	for slot := 1; slot <= slots; slot++ {
-		time.Sleep(poll)
-
-		users, _, _, _, _ := p.svc.Bridge.PluginGetVFSRaceStats(dst)
-		slotTotalBps := int64(0)
-		anyActivity := false
-
-		for _, u := range users {
-			cur := userSnapshot{Bytes: u.Bytes, Files: u.Files}
-			old, had := prev[u.Name]
-			deltaBytes := int64(0)
-			if had {
-				deltaBytes = cur.Bytes - old.Bytes
-				if deltaBytes < 0 {
-					deltaBytes = 0
-				}
-			}
-			prev[u.Name] = cur
-
-			bps := int64(float64(deltaBytes) * 1000.0 / float64(intervalMs))
-			if bps > 0 {
-				anyActivity = true
-				hadActivity = true
-			}
-			slotTotalBps += bps
-
-			agg := userAggs[u.Name]
-			if agg == nil {
-				agg = &userAgg{}
-				userAggs[u.Name] = agg
-			}
-			if bps > agg.peakBps {
-				agg.peakBps = bps
-			}
-			agg.sumBps += bps
-			agg.samples++
-			agg.bytes = u.Bytes
-			agg.files = u.Files
-		}
-
-		perSec[slot] = slotTotalBps
-		if !anyActivity {
-			idleSlots++
-			if idleSlots*intervalMs/1000 >= idleBreak {
-				perSec = perSec[:slot+1]
-				break
-			}
-		} else {
-			idleSlots = 0
-		}
-	}
-	if !hadActivity {
+func (p *Plugin) reportBW(dst, relname, section, group string, w *bwWindow, perSec []int64, intervalMs int) {
+	userAggs := w.users
+	if len(userAggs) == 0 {
 		return
 	}
+	caps := []int{2, 3, 5, 10, 10}
 
 	actualSlots := len(perSec) - 1
 	if actualSlots < 1 {
 		actualSlots = 1
 	}
-	var sum, peak int64
+	var peak int64
 	for i := 1; i <= actualSlots && i < len(perSec); i++ {
-		sum += perSec[i]
 		if perSec[i] > peak {
 			peak = perSec[i]
 		}
 	}
-	avg := int64(0)
-	if actualSlots > 0 {
-		avg = sum / int64(actualSlots)
-	}
+	avg := rate(w.total, w.active)
 
 	intervalSnaps := make([][2]interface{}, 0, len(caps))
 	cum := 0
@@ -781,13 +694,10 @@ func (p *Plugin) runBWSampler(dst, relname, section, group string) {
 	}
 	rows := make([]userRow, 0, len(userAggs))
 	for name, a := range userAggs {
-		if a.files == 0 {
+		if a.bytes == 0 {
 			continue
 		}
-		avgUser := int64(0)
-		if a.samples > 0 {
-			avgUser = a.sumBps / int64(a.samples)
-		}
+		avgUser := rate(a.bytes, a.active)
 		rows = append(rows, userRow{name: name, bytes: a.bytes, files: a.files, avg: avgUser, peak: a.peakBps})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].bytes > rows[j].bytes })

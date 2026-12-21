@@ -121,6 +121,9 @@ type MasterBridge interface {
 	// a directory when valid according to current VFS state.
 	GetZipExpectedParts(dirPath string) (expected int, ok bool)
 
+	// ClaimZipCompletion rechecks the release and accepts one COMPLETE per ZIP set.
+	ClaimZipCompletion(dirPath string, expected int, bytes int64) bool
+
 	// CacheZipExpectedParts stores or clears the file_id.diz-derived expected zip
 	// part count for a directory. dizChecksum is the CRC32 of the current
 	// file_id.diz content when known. expected<=0 clears the cached zip metadata.
@@ -223,6 +226,7 @@ type MasterBridge interface {
 // MasterFileEntry is a file/dir entry returned by MasterBridge.ListDir.
 type MasterFileEntry struct {
 	Name           string
+	UploadPending  bool // Visible to FTP clients but not ready for ZIP completion.
 	Size           int64
 	IsDir          bool
 	IsSymlink      bool

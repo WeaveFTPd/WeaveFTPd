@@ -1,0 +1,98 @@
+# Complete Spacekeeper config for one Linux master and a colocated slave.
+# Replace the paths/names below. Do NOT append to the legacy delete rules.
+# Example slave config (in the slave's own file):
+# slave:
+#   name: LOCAL
+#   roots: ["/srv/incoming"]
+#   mounted_roots:
+#     - {path: "/mnt/local-a", mount_path: "/vault"}
+#     - {path: "/mnt/remote-b", mount_path: "/vault"}
+# Both archive paths must be actual distinct mounted filesystems visible
+# with identical absolute paths to master and slave. No automatic mounting.
+# A non-root source is also supported: set its mounted_root, watch_mount_path
+# and paths in every rule accordingly, e.g. /live and /live/series/*.
+#
+# First test with dry_run. Route SPACEDEBUG to a private channel in the
+# sitebot announce config before enabling debug. Real actions use SPACEARCHIVE,
+# SPACEOFFSITE and SPACEDELETE; offsite_roots is a label, NOT a transport.
+dry_run: true
+debug: false
+enable_archive_actions: true
+enable_freespace_actions: false
+interval_seconds: 120
+archive_pool:
+  execute: false
+  # Local SQLite index. Keeps initial discovery timestamps across restarts.
+  # Deleting it restarts the minimum age wait on the next source scan.
+  # Idle checks index incoming directories once a minute, not archive disks.
+  # No inventory_db required. Keep outside FTP roots and network mounts.
+  # Dry-run writes only this private cache, never release data.
+  cache_db: /opt/weaveftpd/plugins/spacekeeper/spacekeeper.sqlite
+  # Optional: oldest mtime among first N regular files for incoming and archive
+  # ordering. First eviction planning indexes archive metadata once per release.
+  # 0 = directory mtime. Does not replace the full minimum-age check.
+  order_sample_files: 51
+  source_root: /srv/incoming
+  mount_path: /vault
+  roots: [/mnt/local-a, /mnt/remote-b]
+  offsite_roots: [/mnt/remote-b]
+  reserve_gb: 20
+  turbo_below_gb: 350
+  prefer_min_mb: 500
+  prefer_max_mb: 5000
+  protect_days: 2
+  retry_seconds: 1800
+  # Explicit safety ceiling. Set 0 to disallow eviction. Default: 20.
+  max_deletes_per_move: 100
+  # release (default), disabled (protect dated paths), or day (one section
+  # across all roots; MMDD, YYYYMMDD or YYYY-MM-DD; always protect at least
+  # today and yesterday). A whole day counts as one eviction.
+  dated_eviction: release
+  batch_size: 10
+  # 1 (default) or 2. Requires at least that many roots and batch slots.
+  # One copy per filesystem. Reclaim runs serially on idle disks only.
+  parallel_copies: 2
+  # Optional below turbo_below_gb: up to 4, requires as many roots and
+  # batch slots. Defaults to parallel_copies. Dry-run previews one move.
+  # turbo_parallel_copies: 4
+  # Limits are per copy in MiB/s (0 = unlimited). The busy
+  # limit applies while FTP transfers are active, even in turbo mode.
+  copy_mib_per_second: 150
+  busy_mib_per_second: 75
+
+# Rules use FTP paths, not physical paths. One pattern per rule.
+# The shared thresholds below start below 750 GiB and stop at 750 GiB.
+# For hysteresis set trigger_free_gb lower and remove trigger_free_bytes.
+# Non-dated: /series/Title -> /vault/series/Title
+# Dated: /music/1218/Album -> /vault/music/1218/Album
+rules:
+  - &common
+    name: series
+    slave: LOCAL
+    watch_mount_path: /
+    action: archive_oldest
+    paths: ["/series/*"]
+    destination: /vault/series
+    trigger_free_bytes: 805306367999
+    target_free_gb: 750
+    min_age_seconds: 3600
+    skip_active_races: true
+    skip_incomplete: true
+    show_status: true
+  - <<: *common
+    name: music
+    paths: ["/music/*/*"]
+    destination: /vault/music
+    destination_dated: true
+    destination_date_format: MMDD
+
+# Activation only after checking plans, mounts, access and backups:
+# Stop all other movers first. No inventory_db in live mode.
+# Set dry_run: false AND archive_pool.execute: true, then restart master.
+# Keep enable_freespace_actions: false for copy-only capacity testing.
+# Successful moves ALWAYS remove the incoming copy after verification and
+# VFS update. Only enable_freespace_actions: true permits irreversible
+# eviction of old archive releases within the configured sections.
+# Pools use filesystem I/O (including NFS), not HTTP or a separate uploader.
+# Files are checked by relative name, size and count, not content hashes.
+# Conflicts or partial copies are retained for review, never merged blindly.

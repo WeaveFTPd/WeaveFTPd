@@ -16,12 +16,31 @@ func LocalCheckUploadedZipIntegrity(cfg Config, dirPath, localPath, fileName str
 		return false, nil
 	}
 
-	r, err := zip.OpenReader(localPath)
+	diz, err := InspectZip(localPath)
 	if err != nil {
 		_ = os.Remove(localPath)
 		return true, nil
 	}
-	defer r.Close()
+	if len(diz) == 0 {
+		return false, nil
+	}
+	dir := filepath.Dir(localPath)
+	unlock := lockZipDIZ(dir)
+	defer unlock()
+	name := filepath.Join(dir, "file_id.diz")
+	ref, err := os.ReadFile(name)
+	if os.IsNotExist(err) {
+		return false, os.WriteFile(name, diz, 0644)
+	}
+	if err != nil {
+		return false, err
+	}
+	if ForeignZipDIZ(ref, diz) {
+		if err := os.Remove(localPath); err != nil {
+			return true, err
+		}
+		return true, ErrForeignZIP
+	}
 	return false, nil
 }
 

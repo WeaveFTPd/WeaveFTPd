@@ -1636,7 +1636,13 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			writeUploadAlreadyInProgressResponse(s, fileName, xdupeNames)
 			return false
 		}
-		defer releaseUploadPath(uploadPath)
+		var rejectedZIP MasterBridge
+		defer func() {
+			releaseUploadPath(uploadPath)
+			if rejectedZIP != nil {
+				enqueueReleasePostHook(uploadDir, func() { recheckZipAfterRejection(s, rejectedZIP, uploadDir) })
+			}
+		}()
 		if s.Config.Mode == "master" && s.MasterManager != nil {
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
 				entries := getMasterUploadEntries(bridge)
@@ -1735,6 +1741,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					}
 				}
 				if handleMasterUploadZipIntegrityAndCleanup(s, bridge, uploadDir, filePath, fileName) {
+					rejectedZIP = bridge
 					return false
 				}
 				if handleMasterUploadSFVStatusAndCleanup(s, bridge, uploadDir, filePath, fileName, checksum, fileSize) {
@@ -1841,6 +1848,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					}
 				}
 				if handleMasterUploadZipIntegrityAndCleanup(s, bridge, uploadDir, filePath, fileName) {
+					rejectedZIP = bridge
 					return false
 				}
 				if handleMasterUploadSFVStatusAndCleanup(s, bridge, uploadDir, filePath, fileName, checksum, fileSize) {
@@ -1972,8 +1980,14 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 				return false
 			}
 		}
-		if badZip, err := zipscript.LocalCheckUploadedZipIntegrity(s.Config.Zipscript, uploadDir, localPath, fileName); err != nil && s.Config.Debug {
-			log.Printf("[LOCAL-ZS] zip integrity check skipped for %s: %v", uploadPath, err)
+		if badZip, err := zipscript.LocalCheckUploadedZipIntegrity(s.Config.Zipscript, uploadDir, localPath, fileName); err != nil {
+			log.Printf("[LOCAL-ZS] ZIP rejected for %s: %v", uploadPath, err)
+			if err == zipscript.ErrForeignZIP {
+				fmt.Fprintf(s.Conn, "550 ZIP rejected: file_id.diz does not match this release.\r\n")
+			} else {
+				fmt.Fprintf(s.Conn, "451 ZIP verification unavailable.\r\n")
+			}
+			return false
 		} else if badZip {
 			writeZipIntegrityFailureDeleteResponse(s.Conn)
 			return false
@@ -2546,30 +2560,27 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 }
 
 func (s *Session) showGlobalStats(code string, final bool) {
-	freeSpaceMB := uint64(0)
+	var freeBytes int64
+	var haveUsage bool
 	if s.Config.Mode == "master" && s.MasterManager != nil {
 		if bridge, ok := s.MasterManager.(MasterBridge); ok {
-			if freeBytes, _, ok := bridge.GetAggregateDiskUsage(); ok && freeBytes > 0 {
-				freeSpaceMB = uint64(freeBytes) / 1024 / 1024
-			}
+			freeBytes, _, haveUsage = bridge.GetAggregateDiskUsage()
 		}
 	}
-	if freeSpaceMB == 0 {
-		wd, _ := os.Getwd()
-		if mb, ok := freeSpaceMBForPath(s.Config.StoragePath); ok {
-			freeSpaceMB = mb
-		} else if mb, ok := freeSpaceMBForPath(wd); ok {
-			freeSpaceMB = mb
+	if !haveUsage || freeBytes < 0 {
+		freeBytes, haveUsage = freeSpaceBytesForPath(s.Config.StoragePath)
+		if !haveUsage {
+			wd, _ := os.Getwd()
+			freeBytes, _ = freeSpaceBytesForPath(wd)
 		}
 	}
-	ulGiB := 0.0
-	dlGiB := 0.0
+	var ulBytes, dlBytes int64
 	creditsGiB := 0.0
 	ratioStr := "UL&DL: Unlimited"
 
 	if s.User != nil {
-		ulGiB = float64(s.User.AllUp.Bytes) / (1024 * 1024 * 1024)
-		dlGiB = float64(s.User.AllDn.Bytes) / (1024 * 1024 * 1024)
+		ulBytes = s.User.AllUp.Bytes
+		dlBytes = s.User.AllDn.Bytes
 		creditsGiB = float64(s.User.Credits) / (1024 * 1024 * 1024)
 		if s.User.Ratio > 0 {
 			ratioStr = fmt.Sprintf("1:%d", s.User.Ratio)
@@ -2578,8 +2589,8 @@ func (s *Session) showGlobalStats(code string, final bool) {
 
 	// (Removed the always-0.00 [Speed] field rather than keep misreporting; there
 	// is no live aggregate-speed source wired here.)
-	fmt.Fprintf(s.Conn, "%s- [Ul: %.1fGiB] [Dl: %.1fGiB] [Free: %dMB]\r\n",
-		code, ulGiB, dlGiB, freeSpaceMB)
+	fmt.Fprintf(s.Conn, "%s- [Ul: %s] [Dl: %s] [Free: %s]\r\n",
+		code, formatBytes(ulBytes), formatBytes(dlBytes), formatBytes(freeBytes))
 
 	if final {
 		fmt.Fprintf(s.Conn, "%s  [Credits: %.1fGiB] [Ratio: %s]\r\n",
