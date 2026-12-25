@@ -905,12 +905,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					pretTarget = path.Clean(preparedArg)
 				}
 				pretTarget = bridge.ResolvePath(pretTarget)
-				if bridge.FileExists(pretTarget) {
-					writeDuplicateFileResponse(s, path.Base(pretTarget), existingFileNamesForXDupe(bridge.ListDir(path.Dir(pretTarget))))
-					return false
-				}
-				if uploadPathReserved(pretTarget) || pendingUploadForReply(bridge, pretTarget) {
-					writeUploadAlreadyInProgressResponse(s, path.Base(pretTarget), existingFileNamesForXDupe(bridge.ListDir(path.Dir(pretTarget))))
+				if s.rejectUploadConflict(bridge, pretTarget, false) {
 					return false
 				}
 			}
@@ -1547,8 +1542,6 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		restOffset := s.RestOffset
 		s.RestOffset = 0
 		var existingNames []string
-		var masterUploadEntries []MasterFileEntry
-		masterUploadEntriesLoaded := false
 		uploadDir := s.CurrentDir
 		uploadPath := path.Clean(path.Join(s.CurrentDir, fileName))
 		if path.IsAbs(strings.TrimSpace(fileName)) {
@@ -1573,67 +1566,41 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			fmt.Fprintf(s.Conn, "550 %s\r\n", err)
 			return false
 		}
-		getMasterUploadEntries := func(bridge MasterBridge) []MasterFileEntry {
-			if !masterUploadEntriesLoaded {
-				masterUploadEntries = bridge.ListDir(uploadDir)
-				masterUploadEntriesLoaded = true
-			}
-			return masterUploadEntries
-		}
 
 		aclPath := path.Join(s.Config.ACLBasePath, uploadPath)
 		if !s.ACLEngine.CanPerform(s.User, "UPLOAD", aclPath) {
-			fmt.Fprintf(s.Conn, "550 Access Denied: Cannot upload here.\r\n")
+			fmt.Fprint(s.Conn, "553 Error: you have no upload rights for this directory!\r\n")
 			return false
 		}
 
-		var xdupeNames []string
+		var uploadBridge MasterBridge
 		if s.Config.Mode == "master" && s.MasterManager != nil {
-			fileExists := false
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
+				uploadBridge = bridge
 				if err := ensureUploadDirsForEvent(s, bridge, uploadDir); err != nil {
 					fmt.Fprintf(s.Conn, "550 Upload prepare failed: %v\r\n", err)
 					return false
 				}
-				fileExists = bridge.FileExists(uploadPath)
-				if s.Config.XdupeEnabled {
-					xdupeNames = existingFileNamesForXDupe(getMasterUploadEntries(bridge))
-				}
-				if fileExists && restOffset == 0 {
-					writeDuplicateFileResponse(s, fileName, xdupeNames)
+				if s.rejectUploadConflict(bridge, uploadPath, restOffset > 0) {
 					return false
 				}
-				if pendingUploadForReply(bridge, uploadPath) {
-					writeUploadAlreadyInProgressResponse(s, fileName, xdupeNames)
-					return false
-				}
-			}
-			if fileExists && restOffset == 0 {
-				writeDuplicateFileResponse(s, fileName, xdupeNames)
-				return false
 			}
 		}
 		if restOffset > 0 {
 			if !zipscript.AllowResumeForDir(s.Config.Zipscript, uploadDir) {
-				fmt.Fprintf(s.Conn, "550 Resume is disabled for this release.\r\n")
+				fmt.Fprint(s.Conn, "553 Error: not allowed to resume/append in this directory.\r\n")
 				return false
 			}
 			if s.Config.Mode == "master" && s.MasterManager != nil {
 				if bridge, ok := s.MasterManager.(MasterBridge); ok {
-					size := bridge.GetFileSize(uploadPath)
-					if size < 0 {
-						fmt.Fprintf(s.Conn, "550 Resume target not found.\r\n")
-						return false
-					}
-					if restOffset > size {
-						fmt.Fprintf(s.Conn, "550 Resume offset beyond end of file.\r\n")
+					if !checkUploadRestart(s.Conn, restOffset, bridge.GetFileSize(uploadPath)) {
 						return false
 					}
 				}
 			}
 		}
 		if !reserveUploadPath(uploadPath) {
-			writeUploadAlreadyInProgressResponse(s, fileName, xdupeNames)
+			writeUploadAlreadyInProgressResponse(s, fileName, s.masterXDupeNames(uploadBridge, uploadDir))
 			return false
 		}
 		var rejectedZIP MasterBridge
@@ -1645,7 +1612,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		}()
 		if s.Config.Mode == "master" && s.MasterManager != nil {
 			if bridge, ok := s.MasterManager.(MasterBridge); ok {
-				entries := getMasterUploadEntries(bridge)
+				entries := bridge.ListDir(uploadDir)
 				existingNames = zipscriptExistingNamesFromEntries(entries)
 				existingDirs := zipscriptExistingDirNamesFromEntries(entries)
 				if s.Config != nil && zipscript.ShouldBlockZipDIZUpload(s.Config.Zipscript, uploadDir, fileName) {
@@ -1880,24 +1847,14 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		if restOffset > 0 {
 			info, err := os.Stat(localPath)
 			if err != nil {
-				fmt.Fprintf(s.Conn, "550 Resume target not found.\r\n")
+				fmt.Fprint(s.Conn, uploadResumeMissing)
 				return false
 			}
-			if restOffset > info.Size() {
-				fmt.Fprintf(s.Conn, "550 Resume offset beyond end of file.\r\n")
+			if !checkUploadRestart(s.Conn, restOffset, info.Size()) {
 				return false
 			}
 		} else if info, err := os.Stat(localPath); err == nil && !info.IsDir() {
-			var names []string
-			if s.Config.XdupeEnabled && s.XDupeMode > 0 {
-				dirEntries, readErr := os.ReadDir(filepath.Dir(localPath))
-				if readErr == nil {
-					for _, entry := range dirEntries {
-						names = append(names, entry.Name())
-					}
-				}
-			}
-			writeDuplicateFileResponse(s, fileName, names)
+			writeDuplicateFileResponse(s, fileName, s.localXDupeNames(filepath.Dir(localPath), uploadDir))
 			return false
 		}
 
@@ -2062,7 +2019,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 		}
 		aclPath := path.Join(s.Config.ACLBasePath, filePath)
 		if !s.ACLEngine.CanPerform(s.User, "DOWNLOAD", aclPath) {
-			fmt.Fprintf(s.Conn, "550 Access Denied.\r\n")
+			fmt.Fprint(s.Conn, "553 Permission Denied: not allowed to download from this directory!\r\n")
 			return false
 		}
 		restOffset := s.RestOffset
@@ -2110,7 +2067,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 					return false
 				}
 				if !freeDownload && !s.User.HasEnoughCredits(remainingSize) {
-					fmt.Fprintf(s.Conn, "550 Not enough credits.\r\n")
+					fmt.Fprint(s.Conn, insufficientCreditsReply)
 					return false
 				}
 				if s.User != nil && s.User.DownloadSlots > 0 {
@@ -2325,7 +2282,7 @@ func (s *Session) processCommand(cmd string, args []string, tlsConfig *tls.Confi
 			return false
 		}
 		if !freeDownload && !s.User.HasEnoughCredits(remainingSize) {
-			fmt.Fprintf(s.Conn, "550 Not enough credits.\r\n")
+			fmt.Fprint(s.Conn, insufficientCreditsReply)
 			return false
 		}
 		if s.User != nil && s.User.DownloadSlots > 0 {
@@ -2767,20 +2724,6 @@ func runReleasePostHookQueue(key string, q *releasePostHookQueue) {
 	}
 }
 
-func existingFileNamesForXDupe(entries []MasterFileEntry) []string {
-	out := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir {
-			continue
-		}
-		out = append(out, entry.Name)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i]) < strings.ToLower(out[j])
-	})
-	return out
-}
-
 func xdupeResponseLines(mode int, names []string) []string {
 	if mode <= 0 || len(names) == 0 {
 		return nil
@@ -2858,52 +2801,45 @@ func isDuplicateUploadErr(err error) bool {
 }
 
 func duplicateResponseFileNames(existingNames []string, fileName string) []string {
-	out := make([]string, 0, len(existingNames)+1)
-	seen := make(map[string]struct{}, len(existingNames)+1)
-	for _, name := range existingNames {
+	// Fold once per name, not on every sort comparison.
+	names := make(map[string]string, len(existingNames)+1)
+	keys := make([]string, 0, len(existingNames)+1)
+	add := func(name string) {
 		name = strings.TrimSpace(name)
 		if name == "" {
-			continue
+			return
 		}
 		key := strings.ToLower(name)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, name)
-	}
-	fileName = strings.TrimSpace(fileName)
-	if fileName != "" {
-		key := strings.ToLower(fileName)
-		if _, ok := seen[key]; !ok {
-			out = append(out, fileName)
+		if _, ok := names[key]; !ok {
+			names[key] = name
+			keys = append(keys, key)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i]) < strings.ToLower(out[j])
-	})
-	return out
+	for _, name := range existingNames {
+		add(name)
+	}
+	add(fileName)
+	sort.Strings(keys)
+	for i, key := range keys {
+		keys[i] = names[key]
+	}
+	return keys
 }
 
 func writeDuplicateFileResponse(s *Session, fileName string, existingNames []string) {
 	if s == nil || s.Conn == nil {
 		return
 	}
-	if s.Config != nil && s.Config.XdupeEnabled && s.XDupeMode > 0 {
-		for _, line := range xdupeResponseLines(s.XDupeMode, duplicateResponseFileNames(existingNames, fileName)) {
-			fmt.Fprintf(s.Conn, "553-%s\r\n", line)
-		}
-		fmt.Fprintf(s.Conn, "553 Requested action not taken. File exists.\r\n")
-		return
-	}
-	fmt.Fprintf(s.Conn, "553 Requested action not taken. File exists.\r\n")
+	s.writeXDupeLines(fileName, existingNames)
+	// WeaveFXP interprets "uploaded by" as busy, even in the past tense.
+	fmt.Fprint(s.Conn, "553 File exists.\r\n")
 }
 
 func writeDuplicateUploadResponse(s *Session, bridge MasterBridge, uploadDir, fileName string, err error) bool {
 	if s == nil || s.Conn == nil || bridge == nil || !isDuplicateUploadErr(err) {
 		return false
 	}
-	writeDuplicateFileResponse(s, fileName, existingFileNamesForXDupe(bridge.ListDir(uploadDir)))
+	writeDuplicateFileResponse(s, fileName, s.masterXDupeNames(bridge, uploadDir))
 	return true
 }
 

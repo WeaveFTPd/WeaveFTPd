@@ -13,6 +13,60 @@ import (
 	"weaveftpd/internal/protocol"
 )
 
+// Measure a follower repeatedly catching up to a source that pauses between writes.
+func BenchmarkFollowBursts(b *testing.B) {
+	for _, buffered := range []bool{false, true} {
+		name := "plain"
+		if buffered {
+			name = "buffered"
+		}
+		b.Run(name, func(b *testing.B) {
+			dir := b.TempDir()
+			control, monitor := net.Pipe()
+			defer control.Close()
+			defer monitor.Close()
+			go io.Copy(io.Discard, monitor)
+			s := &Slave{roots: []MountedRoot{{Path: dir, MountPath: "/"}}, stream: protocol.NewObjectStream(control)}
+			server, source := net.Pipe()
+			defer source.Close()
+			upload := NewTransfer(nil, server, 1, s, false, false)
+			upload.SetPath("/burst.bin")
+			received := make(chan protocol.TransferStatus, 1)
+			go func() { received <- upload.ReceiveFile("/burst.bin", 0, "") }()
+			data, got := make([]byte, 4096), make([]byte, 4096)
+			if _, err := source.Write(data); err != nil {
+				b.Fatal(err)
+			}
+			out, peer := net.Pipe()
+			defer peer.Close()
+			peer.SetDeadline(time.Now().Add(time.Minute))
+			send := NewTransfer(nil, out, 2, s, buffered, false)
+			done := make(chan protocol.TransferStatus, 1)
+			go func() { done <- send.SendFile("/burst.bin", 0, "") }()
+			if _, err := io.ReadFull(peer, got); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				time.Sleep(4 * time.Millisecond)
+				data[0]++
+				if _, err := source.Write(data); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(data, got) {
+					b.Fatalf("read: %v", err)
+				}
+			}
+			source.Close()
+			if st := <-received; st.Error != "" {
+				b.Fatal(st.Error)
+			}
+			if st := <-done; st.Error != "" || st.Transferred != int64(b.N+1)*int64(len(data)) {
+				b.Fatalf("%+v", st)
+			}
+		})
+	}
+}
+
 // Use the real receiver, including its own idle timeout. Small metadata files
 // may have all their bytes on disk while the source keeps its data socket open
 // for more than 20 seconds before sending EOF (observed with production FXP).

@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -126,11 +127,13 @@ type Config struct {
 	SFVCheck       bool              `yaml:"sfv_check"`
 
 	// Dupe Checking
-	DupeCheck    bool     `yaml:"dupe_check"`
-	DupeDB       string   `yaml:"dupe_db_path"`
-	XdupeEnabled bool     `yaml:"xdupe_enabled"`
-	XdupeDBPath  string   `yaml:"xdupe_db_path"`
-	XdupeExts    []string `yaml:"xdupe_extensions"`
+	DupeCheck      bool     `yaml:"dupe_check"`
+	DupeDB         string   `yaml:"dupe_db_path"`
+	XdupeEnabled   bool     `yaml:"xdupe_enabled"`
+	XdupeFileCheck int      `yaml:"xdupe_file_check"`
+	XdupePatterns  []string `yaml:"xdupe_patterns"`
+	XdupeDBPath    string   `yaml:"xdupe_db_path"`
+	XdupeExts      []string `yaml:"xdupe_extensions"`
 
 	// Download & Credits
 	DLIncomplete bool `yaml:"dl_incomplete"`
@@ -286,6 +289,14 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config is nil")
 	}
 	var errs []string
+	if c.XdupeFileCheck < 0 || c.XdupeFileCheck > 2 {
+		errs = append(errs, "xdupe_file_check must be 0, 1 or 2")
+	}
+	for _, pattern := range c.XdupePatterns {
+		if _, err := path.Match(pattern, ""); err != nil || strings.TrimSpace(pattern) == "" || strings.Contains(pattern, "/") {
+			errs = append(errs, fmt.Sprintf("invalid xdupe_patterns filename glob: %q", pattern))
+		}
+	}
 	if c.IdentTimeout < 0 || c.IdentTimeout > 30 {
 		errs = append(errs, "ident_timeout must be between 0 and 30 seconds")
 	}
