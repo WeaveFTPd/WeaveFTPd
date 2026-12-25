@@ -599,6 +599,14 @@ func (p *archivePool) compare(h *Handler, state plugin.SlaveState, now time.Time
 		return "", err
 	}
 	active := h.activeTransferPaths()
+	jobs, err := p.unfinishedCopies()
+	if err != nil {
+		return "", err
+	}
+	// Protect even deferred or conflicting copies from release and day eviction.
+	for dst := range jobs {
+		active = append(active, dst)
+	}
 	ready := p.sources(h, incoming, now, active, open, free < p.turbo)
 	var oldest []poolItem
 	loaded := false
@@ -647,6 +655,31 @@ next:
 				continue
 			}
 			break
+		}
+		if job, found := jobs[v.destination]; found {
+			done, e := p.recoverCopy(h, state, v, job)
+			if e != nil {
+				h.logf("pool recovery deferred %q: %v", v.destination, e)
+				p.postpone(v.file, time.Now())
+				continue
+			}
+			delete(jobs, v.destination)
+			free, disks, err = p.mounts(state)
+			if err != nil {
+				return "", err
+			}
+			if done {
+				h.logf("pool recovered verified archive %q", v.destination)
+				completed++
+				if completed >= p.batch || free >= h.rules[0].TargetFreeBytes {
+					break
+				}
+				continue
+			}
+			h.logf("pool retrying interrupted archive %q", v.destination)
+			if free >= h.rules[0].TargetFreeBytes {
+				break
+			}
 		}
 		rel := strings.TrimPrefix(v.destination, p.mount)
 		fits, err := canPlace(disks, rel, v.size+p.reserve)

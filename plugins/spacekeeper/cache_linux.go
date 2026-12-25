@@ -190,6 +190,9 @@ func openSectionCache(file string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec("CREATE TABLE IF NOT EXISTS spacekeeper_sections(dir TEXT PRIMARY KEY,stamp INTEGER NOT NULL,expires INTEGER NOT NULL,entries BLOB NOT NULL)")
 	if err == nil {
+		_, err = db.Exec("CREATE TABLE IF NOT EXISTS spacekeeper_copies(destination TEXT PRIMARY KEY, source TEXT NOT NULL, disk TEXT NOT NULL, identity TEXT NOT NULL)")
+	}
+	if err == nil {
 		_, err = db.Exec("DELETE FROM spacekeeper_sections WHERE expires<=?", time.Now().UnixNano())
 	}
 	if err != nil {

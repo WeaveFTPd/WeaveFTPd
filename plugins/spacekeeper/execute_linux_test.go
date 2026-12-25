@@ -362,7 +362,8 @@ func (b *testPoolBridge) VFSDeleteOnly(src string) error {
 }
 
 func TestPoolTransitions(t *testing.T) {
-	for _, scenario := range []string{"copy", "evict", "dry", "vfs failure", "at target", "open", "symlink", "conflict", "changed", "unknown root", "no deletes", "same device"} {
+	for _, scenario := range []string{"copy", "evict", "dry", "vfs failure", "at target", "open", "symlink", "conflict", "changed", "unknown root", "no deletes", "same device",
+		"retry partial", "retry empty", "retry complete", "retry mismatch", "retry extra", "retry changed", "retry replaced", "retry busy", "retry symlink", "retry missing source", "retry dry", "retry vfs"} {
 		t.Run(scenario, func(t *testing.T) {
 			base := t.TempDir()
 			input, output := base+"/a", base+"/z"
@@ -412,7 +413,7 @@ func TestPoolTransitions(t *testing.T) {
 				}
 			}}
 			h.rules = []rule{{Slave: "local", Action: "archive_oldest", Name: "books", Paths: []string{"/live/books/*/*"}, WatchMountPath: "/live", Destination: "/vault/library", DestinationDated: true, MinAge: time.Hour, SkipActiveRaces: true, TriggerFreeBytes: 50, TargetFreeBytes: 100}}
-			h.dryRun = scenario == "dry"
+			h.dryRun = scenario == "dry" || scenario == "retry dry"
 			h.enableArchive = true
 			h.enableFreeSpace = scenario != "no deletes"
 			var err error
@@ -441,6 +442,71 @@ func TestPoolTransitions(t *testing.T) {
 				}
 				return poolDisk{output, free, 200}, id, nil
 			}
+			recovery := strings.HasPrefix(scenario, "retry ")
+			if scenario == "vfs failure" {
+				h.pool.cacheDB = base + "/cache.sqlite"
+			}
+			if recovery {
+				h.pool.cacheDB = base + "/cache.sqlite"
+				// Simulate a process dying after mkdir and journal commit. No
+				// in-memory job survives into the next evaluation.
+				if err := os.MkdirAll(dst, 0755); err != nil {
+					t.Fatal(err)
+				}
+				dest, err := os.OpenRoot(dst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				root, m, err := openRelease(src, 4)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = h.pool.recordCopy(poolItem{file: src, destination: to}, output, m, dest); err != nil {
+					t.Fatal(err)
+				}
+				root.Close()
+				dest.Close()
+				if scenario != "retry empty" {
+					write(dst+"/part", "ne")
+				}
+				switch scenario {
+				case "retry complete":
+					write(dst+"/part", "new")
+					write(dst+"/subs/sub", "a")
+				case "retry mismatch":
+					write(dst+"/part", "NO")
+				case "retry extra":
+					write(dst+"/extra", "keep")
+				case "retry changed":
+					write(src+"/part", "nev")
+					// Same-length writes can share one filesystem clock tick.
+					past := time.Now().Add(-time.Minute)
+					if err := os.Chtimes(src+"/part", past, past); err != nil {
+						t.Fatal(err)
+					}
+				case "retry replaced":
+					if err := os.Rename(dst, base+"/old"); err != nil {
+						t.Fatal(err)
+					}
+					write(dst+"/part", "ne")
+				case "retry busy":
+					file, err := os.Open(dst + "/part")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer file.Close()
+				case "retry symlink":
+					if err := os.Symlink(src, dst+"/link"); err != nil {
+						t.Fatal(err)
+					}
+				case "retry missing source":
+					if err := os.Rename(src, base+"/saved"); err != nil {
+						t.Fatal(err)
+					}
+				case "retry vfs":
+					b.exists[to] = true
+				}
+			}
 			if scenario == "changed" {
 				root, m, err := openRelease(src, 4)
 				if err != nil {
@@ -453,7 +519,7 @@ func TestPoolTransitions(t *testing.T) {
 				}
 			} else {
 				h.evaluate(time.Now().Add(2 * time.Hour))
-				if h.dryRun {
+				if scenario == "dry" {
 					key := h.pool.lastPreview
 					h.evaluate(time.Now().Add(2*time.Hour + time.Minute))
 					if key == "" || h.pool.lastPreview != key || len(h.pool.deferred) != 0 {
@@ -461,7 +527,36 @@ func TestPoolTransitions(t *testing.T) {
 					}
 				}
 			}
-			success := scenario == "copy" || scenario == "evict"
+			success := scenario == "copy" || scenario == "evict" || scenario == "retry partial" || scenario == "retry empty" || scenario == "retry complete"
+			if recovery {
+				db, err := openSectionCache(h.pool.cacheDB)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				var pending int
+				if err := db.QueryRow("SELECT count(*) FROM spacekeeper_copies").Scan(&pending); err != nil || (pending == 0) != success {
+					t.Fatalf("journal count=%d, err=%v, moved=%s", pending, err, b.moved)
+				}
+				if !success {
+					if b.moved != "" {
+						t.Fatal(b.moved)
+					}
+					want := "ne"
+					if scenario == "retry mismatch" {
+						want = "NO"
+					}
+					if data, err := os.ReadFile(dst + "/part"); err != nil || string(data) != want {
+						t.Fatal("unsafe cleanup", err)
+					}
+					if scenario != "retry missing source" {
+						if _, err := os.Stat(src + "/part"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return
+				}
+			}
 			if success != (b.moved == from+" -> "+to) {
 				t.Fatal("wrong VFS result", b.moved)
 			}
@@ -495,6 +590,21 @@ func TestPoolTransitions(t *testing.T) {
 			}
 			if strings.Join(events, " ") != want {
 				t.Fatal(events)
+			}
+			if scenario == "vfs failure" {
+				before, err := os.Stat(dst + "/part")
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.fail = false
+				h.evaluate(time.Now().Add(4 * time.Hour))
+				after, err := os.Stat(dst + "/part")
+				if err != nil || !os.SameFile(before, after) || b.moved != from+" -> "+to || len(events) != 1 {
+					t.Fatalf("recovery did not reuse verified data: %s %v %v", b.moved, events, err)
+				}
+				if _, err := os.Stat(src); !os.IsNotExist(err) {
+					t.Fatal("source not cleaned up after successful retry")
+				}
 			}
 		})
 	}
