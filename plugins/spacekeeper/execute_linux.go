@@ -554,11 +554,7 @@ func (p *archivePool) executePlan(h *Handler, state plugin.SlaveState, v poolIte
 		if err := p.transfer(h, bridge, src, m, source, v, disk, date, state.Name); err != nil {
 			return err
 		}
-		stamp := date.Format("02-01-2006 15:04:05")
-		if !exact {
-			stamp = "~" + stamp
-		}
-		p.announce(h, v, plan.target, false, stamp)
+		p.announceMove(h, v, plan.target, date, exact)
 		h.logf("pool verified and archived %q -> %s (%d bytes)", v.file, disk, v.size)
 		return nil
 	}
@@ -574,6 +570,14 @@ func (p *archivePool) executePlan(h *Handler, state plugin.SlaveState, v poolIte
 		copies.done <- copyResult{disk: plan.target, err: err}
 	}()
 	return nil
+}
+
+func (p *archivePool) announceMove(h *Handler, v poolItem, disk int, date time.Time, exact bool) {
+	stamp := date.Format("02-01-2006 15:04:05")
+	if !exact {
+		stamp = "~" + stamp
+	}
+	p.announce(h, v, disk, false, stamp)
 }
 
 func waitReclaim(before poolDisk, read func() (poolDisk, error), delay time.Duration) error {
@@ -624,6 +628,17 @@ func (p *archivePool) transfer(h *Handler, b poolBridge, src *os.Root, m manifes
 		return err
 	}
 	defer dest.Close()
+	if p.cacheDB != "" {
+		if err := p.recordCopy(v, disk, m, dest); err != nil {
+			// Nothing was copied. Never remove a non-empty or replaced directory.
+			if current, e := base.Lstat(rel); e == nil {
+				if opened, e := dest.Stat("."); e == nil && os.SameFile(opened, current) {
+					_ = base.Remove(rel)
+				}
+			}
+			return err
+		}
+	}
 	if err := m.copyTo(h, src, dest); err != nil {
 		return fmt.Errorf("source retained; inspect %s: %w", v.destination, err)
 	}
@@ -647,8 +662,15 @@ func (p *archivePool) transfer(h *Handler, b poolBridge, src *os.Root, m manifes
 	if err != nil || !os.SameFile(opened, visible) {
 		return fmt.Errorf("destination replaced")
 	}
+	return p.commitCopy(b, source, v, slave, m, src)
+}
+
+func (p *archivePool) commitCopy(b poolBridge, source string, v poolItem, slave string, m manifest, src *os.Root) error {
 	if err := b.VFSMoveOnly(source, v.destination, slave); err != nil {
 		return fmt.Errorf("source retained; VFS move: %w", err)
+	}
+	if err := p.forgetCopy(v); err != nil {
+		return fmt.Errorf("archive verified, source retained: %w", err)
 	}
 	if err := m.remove(src); err != nil {
 		return fmt.Errorf("archive verified, source cleanup incomplete: %w", err)

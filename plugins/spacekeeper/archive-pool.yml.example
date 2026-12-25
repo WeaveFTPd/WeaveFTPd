@@ -23,7 +23,10 @@ interval_seconds: 120
 archive_pool:
   execute: false
   # Local SQLite index. Keeps initial discovery timestamps across restarts.
-  # Deleting it restarts the minimum age wait on the next source scan.
+  # Also journals live copies for automatic retry after interruption.
+  # Keep this DB: without the journal, existing destinations are never
+  # auto-repaired. Recovery runs only when archiving is needed, checks
+  # partial data against the unchanged source and skips unsafe conflicts.
   # Idle checks index incoming directories once a minute, not archive disks.
   # No inventory_db required. Keep outside FTP roots and network mounts.
   # Dry-run writes only this private cache, never release data.
