@@ -13,6 +13,7 @@ import (
 
 // The handler loop owns planning, eviction and reservations, even with two copies.
 type archivePool struct {
+	requests                 *filledRequests
 	source, mount, index     string
 	cacheDB                  string
 	disks                    []string
@@ -166,6 +167,13 @@ func parsePool(raw any, rules []rule) (*archivePool, error) {
 		sources = append(sources, src)
 		dests = append(dests, r.Destination)
 	}
+	if raw, ok := m["filled_requests"]; ok {
+		var err error
+		p.requests, err = p.parseRequests(raw, rules, sources)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
@@ -194,6 +202,8 @@ type orderTime struct {
 	modified, oldest int64
 }
 type poolItem struct {
+	request        bool
+	wrapper        string
 	archiveTime    int64
 	inode          uint64
 	bucketTime     int64

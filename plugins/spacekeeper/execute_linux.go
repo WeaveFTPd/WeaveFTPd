@@ -497,11 +497,11 @@ func (p *archivePool) executePlan(h *Handler, state plugin.SlaveState, v poolIte
 		if err != nil {
 			return err
 		}
-		if free >= h.rules[0].TargetFreeBytes {
+		if free >= v.target(h) {
 			return fmt.Errorf("target reached")
 		}
 		slots = p.slots(free)
-		if len(copies.active) >= slots || !copies.available(disks, free, h.rules[0].TargetFreeBytes) {
+		if len(copies.active) >= slots || !copies.available(disks, free, v.target(h)) {
 			return fmt.Errorf("pending copy covers target")
 		}
 		if fits, err := canPlace(disks, rel, need); err != nil || !fits {
@@ -666,6 +666,11 @@ func (p *archivePool) transfer(h *Handler, b poolBridge, src *os.Root, m manifes
 }
 
 func (p *archivePool) commitCopy(b poolBridge, source string, v poolItem, slave string, m manifest, src *os.Root) error {
+	if v.request {
+		if err := p.holdRequest(v.destination); err != nil {
+			return fmt.Errorf("source retained; request hold: %w", err)
+		}
+	}
 	if err := b.VFSMoveOnly(source, v.destination, slave); err != nil {
 		return fmt.Errorf("source retained; VFS move: %w", err)
 	}
@@ -674,6 +679,15 @@ func (p *archivePool) commitCopy(b poolBridge, source string, v poolItem, slave 
 	}
 	if err := m.remove(src); err != nil {
 		return fmt.Errorf("archive verified, source cleanup incomplete: %w", err)
+	}
+	if v.wrapper != "" {
+		// Remove only the original, now empty container. Never recurse here.
+		if err := syscall.Rmdir(v.wrapper); err != nil {
+			return fmt.Errorf("archived, wrapper retained: %w", err)
+		}
+		if err := b.VFSDeleteOnly(path.Dir(source)); err != nil {
+			return fmt.Errorf("archived, wrapper VFS cleanup: %w", err)
+		}
 	}
 	return nil
 }

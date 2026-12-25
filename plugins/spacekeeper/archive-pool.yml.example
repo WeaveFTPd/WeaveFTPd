@@ -21,6 +21,21 @@ enable_archive_actions: true
 enable_freespace_actions: false
 interval_seconds: 120
 archive_pool:
+  # Independent of the free-space trigger. Only filled, inactive requests with
+  # a matching fill record are moved. Use the same dir and prefix as Request.
+  # First matching Go regexp wins (case insensitive). Rule names below supply
+  # the archive destinations. Unknown names and existing copies stay in place.
+  # Normal archive eviction can still be needed to make room.
+  # With cache_db, protect_days also keeps newly archived requests out of
+  # eviction for that many days after arrival, even across restarts.
+  filled_requests:
+    enabled: false
+    dir: "/requests"
+    prefix: "FILLED-"
+    after_hours: 6
+    routes:
+      - {match: 'S[0-9]{2}E[0-9]{2}', rule: series}
+      - {match: '[._-]FLAC[._-]', rule: music}
   execute: false
   # Local SQLite index. Keeps initial discovery timestamps across restarts.
   # Also journals live copies for automatic retry after interruption.

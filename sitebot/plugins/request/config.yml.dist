@@ -2,6 +2,13 @@
 # !request stores the IRC nick as requester. !reqdel only deletes that
 # nick's own requests; !reqfill stores the IRC nick as filler; !reqwipe is
 # staff-only.
+# Optional periodic !requests, sent only for non-empty lists. Select one
+# allowed channel. A lead of 30 sends it half an hour before a TOP timer
+# started with the same interval.
+auto_enabled: false
+auto_interval_hours: 12
+auto_lead_minutes: 30
+auto_channel: "#weaveftpd-chat"
 host: "127.0.0.1"
 port: 21212
 user: "weaveftpd"
