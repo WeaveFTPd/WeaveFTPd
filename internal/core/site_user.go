@@ -1912,6 +1912,58 @@ func (s *Session) HandleSiteDelUser(args []string) bool {
 	return false
 }
 
+func protectedOperator(u *user.User) bool {
+	if u.HasFlag("1") || strings.EqualFold(u.PrimaryGroup, "SiteOp") {
+		return true
+	}
+	for group := range u.Groups {
+		if strings.EqualFold(group, "SiteOp") {
+			return true
+		}
+	}
+	return false
+}
+
+func canToggleAccount(u *user.User) bool {
+	return u != nil && !u.IsDisabled() && (protectedOperator(u) || u.IsInGroup("Admin"))
+}
+
+func (s *Session) handleAccountStatus(cmd string, args []string) bool {
+	if len(args) != 1 {
+		fmt.Fprintf(s.Conn, "501 Usage: SITE %s <user>\r\n", cmd)
+		return false
+	}
+	name, err := user.NormalizeName(args[0])
+	if err != nil || strings.HasPrefix(name, ".") || strings.EqualFold(name, "default.user") {
+		fmt.Fprint(s.Conn, "550 Invalid account.\r\n")
+		return false
+	}
+	var old string
+	updated, err := user.MutateAndSave(name, s.GroupMap, func(u *user.User) error {
+		if !canToggleAccount(s.User) || protectedOperator(u) {
+			return fmt.Errorf("protected account")
+		}
+		old = u.Flags
+		if cmd == "DISABLE" {
+			if !u.IsDisabled() {
+				u.Flags += "6"
+			}
+		} else {
+			u.Flags = strings.ReplaceAll(u.Flags, "6", "")
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprint(s.Conn, "550 Cannot change account: protected, missing or unavailable.\r\n")
+		return false
+	}
+	if updated.Flags != old {
+		s.emitUserChange(cmd, "user", name, "flags", old, updated.Flags, "")
+	}
+	fmt.Fprintf(s.Conn, "200 User %s %sd.\r\n", name, strings.ToLower(cmd))
+	return false
+}
+
 func (s *Session) HandleSiteReAdd(args []string) bool {
 	if !s.User.HasFlag("1") {
 		fmt.Fprintf(s.Conn, "550 Access denied.\r\n")

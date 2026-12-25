@@ -156,6 +156,12 @@ rules:
         - TRAFFIC
       required: $staff
 
+    - allow: ["ENABLE", "DISABLE"]
+      required:
+        any_of:
+          - any_groups: ["Admin", "SiteOP"]
+          - all_flags: ["1"]
+
     - allow:
         - ADDUSER
         - GADDUSER

@@ -33,6 +33,8 @@ allowed_commands:
   - GADDUSER
   - DELUSER
   - READD
+  - ENABLE
+  - DISABLE
   - RENUSER
   - CHPASS
   - ADDIP

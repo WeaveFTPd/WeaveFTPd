@@ -24,6 +24,7 @@ const (
 )
 
 type trackedUser struct {
+	DisabledReason string `yaml:"disabled_reason,omitempty"`
 	Status         string `yaml:"status"`
 	TrialStartUnix int64  `yaml:"trial_start_unix"`
 	TrialDays      int    `yaml:"trial_days"`
@@ -239,9 +240,20 @@ func (p *Plugin) OnEvent(evt *event.Event) ([]plugin.Output, error) {
 		return nil, p.handleInvite(evt)
 	case event.EventCommand:
 		return p.handleCommand(evt)
-	default:
-		return nil, nil
+	case event.EventUserChange:
+		if evt.Data["action"] == "ENABLE" && evt.Data["target_type"] == "user" {
+			name := evt.Data["target"]
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if state := p.state.Users[name]; state != nil && state.Status == statusDisabled {
+				if err := p.ensureUserFile(name); err != nil {
+					return nil, err
+				}
+				return nil, p.resumeEnabled(name, state, time.Now())
+			}
+		}
 	}
+	return nil, nil
 }
 
 func (p *Plugin) handleInvite(evt *event.Event) error {
@@ -533,12 +545,24 @@ func (p *Plugin) scanAndProcess() error {
 		}
 
 		if state.Status != statusDisabled && p.hasDisabledFlag(snap.Flags) {
+			// The account may have been enabled since the snapshot.
+			current, err := parseUserSnapshot(filepath.Join(p.usersDir, username), username)
+			if err != nil || !p.hasDisabledFlag(current.Flags) {
+				continue
+			}
+			state.DisabledReason = "manual:" + state.Status
 			state.Status = statusDisabled
 			state.DaysRemaining = 0
 			changed = true
 			continue
 		}
 
+		if state.Status == statusDisabled && !p.hasDisabledFlag(snap.Flags) {
+			if err := p.resumeEnabled(username, state, now); err != nil {
+				return err
+			}
+			continue
+		}
 		switch state.Status {
 		case statusTrial:
 			if !p.trialEnabled {
@@ -727,9 +751,54 @@ func (p *Plugin) applyDisabledSideEffectsLocked(username string, state *trackedU
 	if err := p.writeByeFile(username, reason, bytesUp); err != nil && p.debug {
 		log.Printf("[Quota] bye file for %s failed: %v", username, err)
 	}
+	state.DisabledReason = reason
 	state.Status = statusDisabled
 	state.DaysRemaining = 0
 	state.LastQuotaWeek = ""
+	return nil
+}
+
+func (p *Plugin) resumeEnabled(name string, state *trackedUser, now time.Time) error {
+	current, err := parseUserSnapshot(filepath.Join(p.usersDir, name), name)
+	if err != nil || p.hasDisabledFlag(current.Flags) {
+		return err
+	}
+	previous := *state
+	reason := state.DisabledReason
+	if reason == "" && p.byeDir != "" {
+		// Older state files only recorded the reason in the goodbye message.
+		data, err := os.ReadFile(filepath.Join(p.byeDir, name+".bye"))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "Reason: ") {
+				reason = strings.TrimSpace(strings.TrimPrefix(line, "Reason: "))
+				break
+			}
+		}
+	}
+	switch reason {
+	case "manual:" + statusTrial, "manual:" + statusQuota:
+		state.Status = strings.TrimPrefix(reason, "manual:")
+	case "Trial Failure":
+		state.Status, state.TrialStartUnix = statusTrial, now.Unix()
+		state.TrialDays, state.DaysRemaining = p.trialDaysDefault, p.trialDaysDefault
+		state.LastQuotaWeek = ""
+	case "Weekly Quota Failure":
+		state.Status, state.TrialStartUnix = statusQuota, 0
+		state.DaysRemaining, state.LastQuotaWeek = daysUntilSunday(now), ""
+		if now.Weekday() == time.Sunday {
+			state.LastQuotaWeek = isoWeekKey(now)
+		}
+	default:
+		return nil
+	}
+	state.DisabledReason = ""
+	if err := p.saveStateLocked(); err != nil {
+		*state = previous
+		return err
+	}
 	return nil
 }
 

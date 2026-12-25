@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"weaveftpd/internal/user"
 	"weaveftpd/sitebot/internal/event"
 	"weaveftpd/sitebot/internal/plugin"
 	tmpl "weaveftpd/sitebot/internal/template"
@@ -155,6 +156,20 @@ func (p *Plugin) OnEvent(evt *event.Event) ([]plugin.Output, error) {
 		return p.reply(evt, p.render("ADMINCMD_BLOCKED", map[string]string{"command": siteCommand}, fmt.Sprintf("ADMIN: SITE %s is not allowed.", siteCommand))), nil
 	}
 
+	if siteCommand == "ENABLE" || siteCommand == "DISABLE" {
+		fields := strings.Fields(siteArgs)
+		if len(fields) != 2 {
+			return p.reply(evt, "ADMIN: Usage: !site "+siteCommand+" <user>"), nil
+		}
+		actor, err := user.LoadTemplate(evt.InvitedUser, filepath.Join(p.staffUsersDir, evt.InvitedUser), nil)
+		if p.staffUsersDir == "" || err != nil || actor.IsDisabled() ||
+			!(actor.HasFlag("1") || actor.IsInGroup("SiteOP") || actor.IsInGroup("Admin")) {
+			return p.reply(evt, "ADMIN: Linked Admin or SiteOp required."), nil
+		}
+		if err := plugin.CheckStaffTarget(p.staffUsersDir, fields[1], false); err != nil {
+			return p.reply(evt, "ADMIN: "+err.Error()), nil
+		}
+	}
 	if p.staffUsersDir != "" && (siteCommand == "GADDUSER" || siteCommand == "ADDAFFIL") {
 		if err := p.checkGroupCommand(strings.Fields(siteArgs)); err != nil {
 			return p.reply(evt, "ADMIN: "+err.Error()), nil
@@ -396,6 +411,8 @@ func defaultAllowedCommands() []string {
 		"GADDUSER",
 		"DELUSER",
 		"READD",
+		"ENABLE",
+		"DISABLE",
 		"RENUSER",
 		"CHPASS",
 		"ADDIP",
