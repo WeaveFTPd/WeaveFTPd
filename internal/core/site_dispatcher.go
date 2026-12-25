@@ -81,6 +81,8 @@ func (s *Session) DispatchSiteCommand(args []string) bool {
 		return s.HandleSiteDelUser(remainingArgs)
 	case "READD":
 		return s.HandleSiteReAdd(remainingArgs)
+	case "ENABLE", "DISABLE":
+		return s.handleAccountStatus(siteCmd, remainingArgs)
 	case "RENUSER":
 		return s.HandleSiteRenUser(remainingArgs)
 	case "CHPASS":
@@ -184,6 +186,9 @@ func (s *Session) DispatchSiteCommand(args []string) bool {
 func (s *Session) canUseSiteCommand(command string) bool {
 	command = strings.ToUpper(strings.TrimSpace(command))
 	if command == "" {
+		return false
+	}
+	if (command == "ENABLE" || command == "DISABLE") && !canToggleAccount(s.User) {
 		return false
 	}
 	if s != nil && s.ACLEngine != nil && s.ACLEngine.HasRuleType("sitecmd") {

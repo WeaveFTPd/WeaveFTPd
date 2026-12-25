@@ -44,6 +44,8 @@ var baseSiteHelpEntries = []siteHelpEntry{
 	{Command: "GADDUSER", Usage: "<user> <pass> <group> [ident@ip ...]", Summary: "Add a new user directly to a group", Area: "Users/groups"},
 	{Command: "DELUSER", Usage: "<user>", Summary: "Delete a user (restorable with READD)", Area: "Users/groups"},
 	{Command: "READD", Usage: "<user> [newpass]", Summary: "Restore a deleted user", Area: "Users/groups"},
+	{Command: "ENABLE", Usage: "<user>", Summary: "Clear flag 6 without lifting bans", Area: "Users/groups"},
+	{Command: "DISABLE", Usage: "<user>", Summary: "Set flag 6 to block new logins", Area: "Users/groups"},
 	{Command: "RENUSER", Usage: "<olduser> <newuser>", Summary: "Rename a user", Area: "Users/groups"},
 	{Command: "CHPASS", Usage: "<user> <newpass>", Summary: "Change a user's password", Area: "Users/groups"},
 	{Command: "CHANGE", Usage: "<user|group> <field> <value...>", Summary: "Generic user/group field editor (SITE CHANGE HELP for fields)", Area: "Users/groups"},
