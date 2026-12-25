@@ -18,6 +18,8 @@ import (
 )
 
 type Plugin struct {
+	autoSend      func(string, string) error
+	stop, done    chan struct{}
 	host          string
 	port          int
 	user          string
@@ -98,10 +100,69 @@ func (p *Plugin) Initialize(config map[string]interface{}) error {
 	if s, ok := stringConfig(cfg, config, "reply_target", "request_reply_target"); ok && strings.TrimSpace(s) != "" {
 		p.replyTarget = strings.ToLower(strings.TrimSpace(s))
 	}
+	if enabled, _ := boolConfig(configValue(cfg, config, "auto_enabled", "request_auto_enabled")); enabled {
+		hours := intConfig(configValue(cfg, config, "auto_interval_hours", "request_auto_interval_hours"), 12)
+		lead := intConfig(configValue(cfg, config, "auto_lead_minutes", "request_auto_lead_minutes"), 0)
+		channel, _ := stringConfig(cfg, config, "auto_channel", "request_auto_channel")
+		evt := &event.Event{Data: map[string]string{"channel": channel}}
+		if hours < 1 || hours > 8760 || lead < 0 || lead >= hours*60 || p.autoSend == nil || !strings.HasPrefix(channel, "#") || strings.ContainsAny(channel, " ,\r\n") || !p.channelAllowed(evt) {
+			return fmt.Errorf("invalid request auto-announce channel, sender or interval")
+		}
+		p.stop, p.done = make(chan struct{}), make(chan struct{})
+		go p.reminders(evt, time.Duration(hours)*time.Hour, time.Duration(lead)*time.Minute)
+	}
 	return nil
 }
 
-func (p *Plugin) Close() error { return nil }
+func (p *Plugin) SetAutoSender(send func(string, string) error) { p.autoSend = send }
+
+func (p *Plugin) Close() error {
+	if p.stop != nil {
+		close(p.stop)
+		<-p.done
+		p.stop = nil
+	}
+	return nil
+}
+
+func (p *Plugin) reminders(evt *event.Event, interval, lead time.Duration) {
+	defer close(p.done)
+	next := time.Now().Add(interval - lead)
+	timer := time.NewTimer(time.Until(next))
+	defer timer.Stop()
+	for {
+		select {
+		case <-p.stop:
+			return
+		case <-timer.C:
+			lines, err := p.runSITE("REQUESTS")
+			if err == nil {
+				p.sendOpen(evt, lines)
+			}
+			for !next.After(time.Now()) {
+				next = next.Add(interval)
+			}
+			timer.Reset(time.Until(next))
+		}
+	}
+}
+
+func (p *Plugin) sendOpen(evt *event.Event, lines []string) {
+	// SITE REQUESTS returns one line when empty. Never broadcast diagnostics.
+	if len(lines) < 3 || !strings.HasPrefix(lines[0], "Current Requests on ") {
+		return
+	}
+	for _, out := range p.commandResponse(evt, "REQUESTS", lines) {
+		select {
+		case <-p.stop:
+			return
+		default:
+		}
+		if err := p.autoSend(evt.Data["channel"], out.Text); err != nil {
+			return
+		}
+	}
+}
 
 func (p *Plugin) OnEvent(evt *event.Event) ([]plugin.Output, error) {
 	if evt.Type != event.EventCommand {

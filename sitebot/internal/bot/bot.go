@@ -211,6 +211,9 @@ func (b *Bot) initializePlugins() error {
 	}
 	if enabled, ok := b.Config.Plugins.Enabled["Request"]; ok && enabled {
 		requests := requestplugin.New()
+		requests.SetAutoSender(func(channel, text string) error {
+			return b.IRC.SendMessage(channel, text)
+		})
 		cfg := map[string]interface{}{"debug": b.Debug, "theme_file": b.Config.Announce.ThemeFile}
 		for k, v := range b.Config.Plugins.Config {
 			cfg[k] = v

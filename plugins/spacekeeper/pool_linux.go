@@ -570,7 +570,9 @@ func (p *archivePool) compare(h *Handler, state plugin.SlaveState, now time.Time
 		p.running = false
 		p.lastPreview = ""
 	}
-	if !p.running && !belowThreshold(h.rules[0], free) {
+	requests := p.dueRequests(h, now)
+	regular := p.running || belowThreshold(h.rules[0], free)
+	if !regular && len(requests) == 0 {
 		if p.cacheDB != "" && !now.Before(p.nextDiscovery) {
 			// Observe incoming folders while idle, without touching archive mounts.
 			if _, err := p.list(h.rules, false); err != nil {
@@ -585,14 +587,17 @@ func (p *archivePool) compare(h *Handler, state plugin.SlaveState, now time.Time
 	if err != nil {
 		return "", err
 	}
-	if free >= h.rules[0].TargetFreeBytes {
+	if free >= h.rules[0].TargetFreeBytes && len(requests) == 0 {
 		p.running = false
 		return "idle: target reached", nil
 	}
-	p.running = true
-	incoming, err := p.list(h.rules, false)
-	if err != nil {
-		return "", err
+	p.running = regular && free < h.rules[0].TargetFreeBytes
+	var incoming []poolItem
+	if p.running {
+		incoming, err = p.list(h.rules, false)
+		if err != nil {
+			return "", err
+		}
 	}
 	open, err := openPaths()
 	if err != nil {
@@ -607,7 +612,27 @@ func (p *archivePool) compare(h *Handler, state plugin.SlaveState, now time.Time
 	for dst := range jobs {
 		active = append(active, dst)
 	}
-	ready := p.sources(h, incoming, now, active, open, free < p.turbo)
+	for _, v := range requests {
+		active = append(active, v.destination)
+	}
+	ready := func(yield func(poolItem) bool) {
+		for _, v := range requests {
+			dir := v.file
+			if v.wrapper != "" {
+				dir = v.wrapper
+			}
+			src := path.Join(p.sourceMount, strings.TrimPrefix(dir, p.source))
+			if hasActiveTransferUnder(src, active) || hasActiveTransferUnder(dir, open) {
+				continue
+			}
+			if v.size > 0 && !yield(v) {
+				return
+			}
+		}
+		if p.running {
+			p.sources(h, incoming, now, active, open, free < p.turbo)(yield)
+		}
+	}
 	var oldest []poolItem
 	loaded := false
 	completed := 0
@@ -630,6 +655,9 @@ func (p *archivePool) compare(h *Handler, state plugin.SlaveState, now time.Time
 	}
 next:
 	for v := range ready {
+		if !v.request && free >= v.target(h) {
+			break
+		}
 		if copies.conflicts(v) {
 			continue
 		}
@@ -638,7 +666,7 @@ next:
 		// the next move. Its reported free space includes unwritten bytes.
 		for len(copies.active) > 0 {
 			_, anyFits := place(disks, v.size+p.reserve, nil, measure)
-			room := copies.available(disks, free, h.rules[0].TargetFreeBytes)
+			room := copies.available(disks, free, v.target(h))
 			_, fits := place(disks, v.size+p.reserve, nil, measure)
 			waitForSpace := !fits && (!h.enableFreeSpace || (anyFits && free >= p.turbo))
 			if len(copies.active) >= p.slots(free) || !room || waitForSpace || len(copies.done) > 0 {
@@ -649,7 +677,7 @@ next:
 				if err != nil {
 					return "", err
 				}
-				if free >= h.rules[0].TargetFreeBytes {
+				if free >= v.target(h) {
 					break next
 				}
 				continue
@@ -671,13 +699,13 @@ next:
 			if done {
 				h.logf("pool recovered verified archive %q", v.destination)
 				completed++
-				if completed >= p.batch || free >= h.rules[0].TargetFreeBytes {
+				if completed >= p.batch || free >= v.target(h) {
 					break
 				}
 				continue
 			}
 			h.logf("pool retrying interrupted archive %q", v.destination)
-			if free >= h.rules[0].TargetFreeBytes {
+			if free >= v.target(h) {
 				break
 			}
 		}
@@ -699,7 +727,11 @@ next:
 				if err != nil {
 					return "", err
 				}
-				oldest = p.victims(h.rules, archive, now, active, open)
+				holds, err := p.protectedRequests(now)
+				if err != nil {
+					return "", err
+				}
+				oldest = p.victims(h.rules, archive, now, append(active, holds...), open)
 				for _, item := range oldest {
 					if item.day != nil {
 						for _, r := range h.rules {
@@ -718,10 +750,10 @@ next:
 			if err != nil {
 				return "", err
 			}
-			if free >= h.rules[0].TargetFreeBytes {
+			if free >= v.target(h) {
 				return "idle: target reached", nil
 			}
-			if !copies.available(disks, free, h.rules[0].TargetFreeBytes) {
+			if !copies.available(disks, free, v.target(h)) {
 				break
 			}
 			plan, ok = p.planEviction(disks, v.size+p.reserve, oldest, measure)
@@ -736,7 +768,7 @@ next:
 				if err != nil {
 					return "", err
 				}
-				if free >= h.rules[0].TargetFreeBytes {
+				if free >= v.target(h) {
 					break
 				}
 				goto retry
@@ -752,7 +784,7 @@ next:
 		if err != nil {
 			return "", err
 		}
-		if latest >= h.rules[0].TargetFreeBytes {
+		if latest >= v.target(h) {
 			h.poolStatus(latest, "\x0303IDLE\x0f")
 			return fmt.Sprintf("idle free=%d", latest), nil
 		}
@@ -760,7 +792,7 @@ next:
 			continue next
 		}
 		// Capacity may have changed during the archive scan.
-		if len(copies.active) >= p.slots(latest) || !copies.available(current, latest, h.rules[0].TargetFreeBytes) {
+		if len(copies.active) >= p.slots(latest) || !copies.available(current, latest, v.target(h)) {
 			break
 		}
 		plan, ok = p.planEviction(current, v.size+p.reserve, oldest, measure)
@@ -798,7 +830,7 @@ next:
 			if err != nil {
 				return "", err
 			}
-			if free >= h.rules[0].TargetFreeBytes {
+			if free >= v.target(h) {
 				break
 			}
 			continue

@@ -197,7 +197,7 @@ func (p *archivePool) recoverCopy(h *Handler, state plugin.SlaveState, v poolIte
 		return false, fmt.Errorf("slave unavailable")
 	}
 	free, _, err := p.mounts(current)
-	if err != nil || free >= h.rules[0].TargetFreeBytes {
+	if err != nil || free >= v.target(h) {
 		return false, fmt.Errorf("mounts changed or target reached")
 	}
 	if err := poolIdle(h, source, v.file); err != nil {
