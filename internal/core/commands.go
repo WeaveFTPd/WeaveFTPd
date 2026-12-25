@@ -2521,7 +2521,9 @@ func (s *Session) showGlobalStats(code string, final bool) {
 	var freeBytes int64
 	var haveUsage bool
 	if s.Config.Mode == "master" && s.MasterManager != nil {
-		if bridge, ok := s.MasterManager.(MasterBridge); ok {
+		if bridge, ok := s.MasterManager.(interface{ FreeSpaceForPath(string) (int64, bool) }); ok {
+			freeBytes, haveUsage = bridge.FreeSpaceForPath(s.CurrentDir)
+		} else if bridge, ok := s.MasterManager.(MasterBridge); ok {
 			freeBytes, _, haveUsage = bridge.GetAggregateDiskUsage()
 		}
 	}

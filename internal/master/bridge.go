@@ -292,6 +292,44 @@ func (b *Bridge) cachedLiveTransferStats(maxAge time.Duration) ([]core.LiveTrans
 	return append([]core.LiveTransferStat(nil), b.liveTransferStatsCache...), true
 }
 
+// FreeSpaceForPath uses the last slave reports, never a round trip on CWD.
+// Only roots sharing the most specific virtual mount form one storage pool.
+func (b *Bridge) FreeSpaceForPath(dir string) (int64, bool) {
+	if b == nil || b.sm == nil {
+		return 0, false
+	}
+	dir = path.Clean("/" + dir)
+	best := 0
+	var free, legacy int64
+	var hasLegacy bool
+	for _, slave := range b.sm.GetAllSlaves() {
+		if slave == nil || !slave.IsOnline() || b.sm.IsSlaveReadOnly(slave.Name()) {
+			continue
+		}
+		status := slave.GetDiskStatus()
+		if len(status.Roots) == 0 && status.SpaceCapacity > 0 {
+			legacy += status.SpaceAvailable
+			hasLegacy = true
+		}
+		for _, root := range status.Roots {
+			mount := path.Clean("/" + strings.TrimSpace(root.MountPath))
+			if len(mount) < best || (mount != "/" && dir != mount && !strings.HasPrefix(dir, mount+"/")) {
+				continue
+			}
+			if len(mount) > best {
+				best, free = len(mount), 0
+			}
+			if root.SpaceCapacity > 0 && root.SpaceAvailable > 0 {
+				free += root.SpaceAvailable
+			}
+		}
+	}
+	if best == 0 {
+		return legacy, hasLegacy
+	}
+	return free, true
+}
+
 func (b *Bridge) GetAggregateDiskUsage() (freeBytes int64, totalBytes int64, ok bool) {
 	if b == nil || b.sm == nil {
 		return 0, 0, false
