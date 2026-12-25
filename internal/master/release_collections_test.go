@@ -212,6 +212,65 @@ func TestReleaseCollectionsConcurrentChanges(t *testing.T) {
 	wg.Wait()
 }
 
+func TestFixReleasesIgnoreStaleMarkersAndPartialCounts(t *testing.T) {
+	b := collectionTestBridge()
+	v := b.sm.GetVFS()
+	b.sm.SetStatusMarkerConfig(zipscript.Config{Enabled: true, Incomplete: zipscript.IncompleteConfig{Enabled: true, NoSFVIndicator: "[no-sfv]-%0"}})
+	v.AddFile("/TV/Show.NFOFIX-GRP", VFSFile{IsDir: true})
+	v.AddSymlink("/TV/[no-sfv]-Show.NFOFIX-GRP", "/TV/Show.NFOFIX-GRP")
+	addCollectionRelease(v, "/TV/Show.SAMPLEFIX-GRP")
+	addCollectionRelease(v, "/TV/Show.DIRFIX-GRP")
+	if got := b.ListDir("/Incomplete Releases"); len(got) != 0 {
+		t.Fatalf("fix in incomplete collection: %v", got)
+	}
+}
+
+func TestReleaseCollectionDates(t *testing.T) {
+	b := collectionTestBridge()
+	v := b.sm.GetVFS()
+	check := func(incomplete, nuked int64) {
+		t.Helper()
+		list := b.ListDir("/")
+		for root, want := range map[string]int64{"/Incomplete Releases": incomplete, "/Nuked Releases": nuked} {
+			e, ok := b.GetPathEntry(root)
+			if !ok || e.ModTime != want || want <= 0 {
+				t.Fatalf("%s: got %d, want %d", root, e.ModTime, want)
+			}
+			target, ok := b.GetPathEntry(e.LinkTarget)
+			if !ok || target.ModTime != want {
+				t.Fatalf("target %s: got %d, want %d", e.LinkTarget, target.ModTime, want)
+			}
+			found := false
+			for _, entry := range list {
+				if entry.Name == e.Name {
+					found = entry.ModTime == want && entry.IsSymlink
+				}
+			}
+			if !found {
+				t.Fatalf("root listing missing dated link %s", root)
+			}
+		}
+	}
+	check(collectionStartup, collectionStartup)
+	const old = 1600000000
+	for i, name := range []string{"Game_AMIGA-FIX_LTD", "Show-GRP", "Show.NFOFIX-GRP"} {
+		p := "/TV/" + name
+		ts := int64(old + i)
+		v.AddFile(p, VFSFile{IsDir: true, LastModified: ts})
+		v.AddFile(p+"/test.sfv", VFSFile{Size: 10, Checksum: 42, LastModified: ts})
+		v.SetSFVDataWithChecksum(p, "test.sfv", 42, map[string]uint32{"test.rar": 123})
+	}
+	v.AddFile("/TV/[NUKED]-Older", VFSFile{IsDir: true, LastModified: old + 3})
+	v.AddFile("/TV/[NUKED]-Newest", VFSFile{IsDir: true, LastModified: old + 4})
+	check(old+1, old+4)
+	v.DeleteFile("/TV/[NUKED]-Newest")
+	v.AddFile("/TV/Show-GRP/test.rar", VFSFile{Checksum: 123, Size: 10})
+	check(old, old+3)
+	v.DeleteFile("/TV/Game_AMIGA-FIX_LTD")
+	v.DeleteFile("/TV/[NUKED]-Older")
+	check(collectionStartup, collectionStartup)
+}
+
 func TestReleaseCollectionsMarkersAndZIP(t *testing.T) {
 	b := collectionTestBridge()
 	v := b.sm.GetVFS()

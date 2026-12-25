@@ -5,6 +5,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"weaveftpd/internal/core"
 	"weaveftpd/internal/zipscript"
@@ -62,11 +64,43 @@ func (b *Bridge) collectionPaths() map[string]bool {
 	return paths
 }
 
+var collectionStartup = time.Now().Unix()
+
+type collectionTime struct {
+	mu      sync.Mutex
+	version uint64
+	modTime int64
+}
+
+func (b *Bridge) collectionModTime(nuked bool) int64 {
+	cache := &b.collectionTimes[0]
+	if nuked {
+		cache = &b.collectionTimes[1]
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	vfs := b.sm.GetVFS()
+	vfs.mu.RLock()
+	version := vfs.persistVersion
+	vfs.mu.RUnlock()
+	if cache.modTime == 0 || cache.version != version {
+		_, latest := b.scanCollection(nuked, true)
+		if latest <= 0 {
+			latest = collectionStartup
+		}
+		cache.version, cache.modTime = version, latest
+	}
+	return cache.modTime
+}
+
 func (b *Bridge) collectionDirectory(root string) core.MasterFileEntry {
 	e := core.MasterFileEntry{Name: path.Base(root), IsDir: true, Mode: 0555, Owner: "WeaveFTPd", Group: "WeaveFTPd"}
 	if nuked, ok := b.collectionRoots()[cleanBridgePath(root)]; ok {
+		e.ModTime = b.collectionModTime(nuked)
 		e.IsSymlink = true
 		e.LinkTarget = collectionTarget(nuked)
+	} else if nuked, ok := b.collectionPaths()[cleanBridgePath(root)]; ok {
+		e.ModTime = b.collectionModTime(nuked)
 	}
 	return e
 }
@@ -98,6 +132,13 @@ func releaseCollectionName(p string) string {
 }
 
 func (b *Bridge) collectionEntries(nuked bool) []core.MasterFileEntry {
+	entries, _ := b.scanCollection(nuked, false)
+	return entries
+}
+
+// Root listings need only the newest matching directory, not every alias.
+func (b *Bridge) scanCollection(nuked, datesOnly bool) ([]core.MasterFileEntry, int64) {
+	var latest int64
 	vfs := b.sm.GetVFS()
 	var entries []core.MasterFileEntry
 	var markers map[string]bool
@@ -105,24 +146,30 @@ func (b *Bridge) collectionEntries(nuked bool) []core.MasterFileEntry {
 		markers = b.incompleteMarkerTargets()
 	}
 	for _, f := range vfs.collectionCandidates() {
+		if datesOnly && f.LastModified <= latest {
+			continue
+		}
+		if nuked != strings.HasPrefix(path.Base(f.Path), "[NUKED]-") {
+			continue
+		}
 		// Older snapshots can contain shadow children underneath a Today link.
 		// Only canonical directories belong in a collection, never alias subtrees.
 		if vfs.ResolvePath(f.Path) != f.Path {
 			continue
 		}
-		isNuked := strings.HasPrefix(path.Base(f.Path), "[NUKED]-")
-		if nuked != isNuked {
-			continue
-		}
 		if !nuked {
 			status, ok := vfs.GetReleaseStatus(f.Path)
-			if !ok || !(status.Total > 0 && status.Present < status.Total || markers[f.Path]) {
+			if !ok || !(status.Total > 0 && status.Present < status.Total || markers[f.Path]) || zipscript.IsFixRelease(f.Path) {
 				continue
 			}
 		}
 		// Recheck existence after status evaluation; do not resurrect stale snapshots.
 		current := vfs.GetFile(f.Path)
 		if current == nil || !current.IsDir || current.IsSymlink {
+			continue
+		}
+		if datesOnly {
+			latest = max(latest, current.LastModified)
 			continue
 		}
 		e := masterEntryFromVFSFile(current)
@@ -133,7 +180,7 @@ func (b *Bridge) collectionEntries(nuked bool) []core.MasterFileEntry {
 		entries = append(entries, e)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	return entries
+	return entries, latest
 }
 
 func (b *Bridge) incompleteMarkerTargets() map[string]bool {

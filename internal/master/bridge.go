@@ -27,11 +27,12 @@ import (
 // Bridge implements core.MasterBridge by wrapping a SlaveManager.
 // It's the glue between the FTP command layer (core) and the slave management layer (master).
 type Bridge struct {
-	collectionMu sync.RWMutex
-	collections  core.ReleaseCollectionsConfig
-	sm           *SlaveManager
-	raceDB       *RaceDB
-	nukeDB       *core.NukeHistoryDB
+	collectionMu    sync.RWMutex
+	collectionTimes [2]collectionTime
+	collections     core.ReleaseCollectionsConfig
+	sm              *SlaveManager
+	raceDB          *RaceDB
+	nukeDB          *core.NukeHistoryDB
 
 	cacheMu                sync.Mutex
 	readFileCache          map[string]cachedReadFileResult
