@@ -36,7 +36,7 @@ func TestUploadAlreadyInProgressResponseLooksLikeDuplicate(t *testing.T) {
 	if !strings.Contains(got, "553-X-DUPE: file.r00") {
 		t.Fatalf("expected in-progress file in X-DUPE response, got %q", got)
 	}
-	if !strings.Contains(got, "553 file.r00: file is being uploaded by another user\r\n") {
+	if !strings.Contains(got, "553 File is being uploaded by another session\r\n") {
 		t.Fatalf("expected in-progress duplicate response, got %q", got)
 	}
 	if strings.Contains(got, "(X-DUPE)") {
@@ -59,7 +59,7 @@ func TestUploadAlreadyInProgressResponseLooksLikeDuplicateWithoutXDupe(t *testin
 	writeUploadAlreadyInProgressResponse(s, "file.r00", []string{"file.r01"})
 
 	got := conn.String()
-	if got != "553 file.r00: file is being uploaded by another user\r\n" {
+	if got != "553 File is being uploaded by another session\r\n" {
 		t.Fatalf("expected plain in-progress duplicate response when SITE XDUPE is off, got %q", got)
 	}
 	if !strings.Contains(got, "uploaded by") {
@@ -82,7 +82,7 @@ func TestDuplicateResponseDoesNotEmitXDupeWhenSessionModeDisabled(t *testing.T) 
 	writeDuplicateFileResponse(s, "file.r00", []string{"file.r01"})
 
 	got := conn.String()
-	if got != "553 Requested action not taken. File exists.\r\n" {
+	if got != "553 File exists.\r\n" {
 		t.Fatalf("expected plain duplicate response when SITE XDUPE is off, got %q", got)
 	}
 	if strings.Contains(strings.ToUpper(got), "X-DUPE") {
@@ -90,7 +90,7 @@ func TestDuplicateResponseDoesNotEmitXDupeWhenSessionModeDisabled(t *testing.T) 
 	}
 }
 
-func TestDuplicateResponseUsesDrftpdStyleWithXDupe(t *testing.T) {
+func TestDuplicateResponseWithXDupe(t *testing.T) {
 	conn := &bufferConn{}
 	s := &Session{
 		Conn: conn,
@@ -106,8 +106,8 @@ func TestDuplicateResponseUsesDrftpdStyleWithXDupe(t *testing.T) {
 	if !strings.Contains(got, "553-X-DUPE: file.r00") {
 		t.Fatalf("expected duplicate filename in X-DUPE response, got %q", got)
 	}
-	if !strings.HasSuffix(got, "553 Requested action not taken. File exists.\r\n") {
-		t.Fatalf("expected DrFTPD-style final duplicate response, got %q", got)
+	if !strings.HasSuffix(got, "553 File exists.\r\n") {
+		t.Fatalf("expected final duplicate response, got %q", got)
 	}
 }
 

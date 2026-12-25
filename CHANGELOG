@@ -1,6 +1,21 @@
 WeaveFTPd Changelog
 ================
 
+1.11.1 (2026-12-25)
+-------------------
+
+Performance
+- Reduce delays when downloading files that are still being uploaded.
+- Build X-DUPE lists only for duplicate replies and sort filenames once.
+
+New features
+- Add optional X-DUPE filters for empty files, active uploads and filename patterns.
+
+Fixes
+- Distinguish active uploads from completed duplicates in PRET STOR and STOR
+  for cbftp and WeaveFXP.
+- Update FTP replies for upload resumes, directory permissions and insufficient credits.
+
 1.11.0 (2026-12-21)
 -------------------
 

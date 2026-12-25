@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path"
 	"strings"
 )
 
@@ -25,16 +26,43 @@ func writeTemporaryUploadBusyResponse(conn io.Writer, fileName string) {
 	fmt.Fprintf(conn, "450 %s: upload already in progress, retry later\r\n", fileName)
 }
 
+const (
+	uploadResumeMissing      = "553 Error: cannot resume non-existent file.\r\n"
+	insufficientCreditsReply = "550 Insufficient credits.\r\n"
+)
+
+func checkUploadRestart(w io.Writer, offset, size int64) bool {
+	switch {
+	case size < 0:
+		fmt.Fprint(w, uploadResumeMissing)
+	case offset > size:
+		fmt.Fprint(w, "553 Error: restart point exceeds file size.\r\n")
+	default:
+		return true
+	}
+	return false
+}
+
+func (s *Session) rejectUploadConflict(bridge MasterBridge, target string, resume bool) bool {
+	// FileExists includes pending uploads, which are not completed dupes.
+	exists := !resume && bridge.FileExists(target)
+	if uploadPathReserved(target) || pendingUploadForReply(bridge, target) {
+		writeUploadAlreadyInProgressResponse(s, path.Base(target), s.masterXDupeNames(bridge, path.Dir(target)))
+		return true
+	}
+	if exists {
+		writeDuplicateFileResponse(s, path.Base(target), s.masterXDupeNames(bridge, path.Dir(target)))
+		return true
+	}
+	return false
+}
+
 func writeUploadAlreadyInProgressResponse(s *Session, fileName string, existingNames []string) {
 	if s == nil || s.Conn == nil {
 		return
 	}
-	if s.Config != nil && s.Config.XdupeEnabled && s.XDupeMode > 0 {
-		for _, line := range xdupeResponseLines(s.XDupeMode, duplicateResponseFileNames(existingNames, fileName)) {
-			fmt.Fprintf(s.Conn, "553-%s\r\n", line)
-		}
-	}
-	fmt.Fprintf(s.Conn, "553 %s: file is being uploaded by another user\r\n", fileName)
+	s.writeXDupeLines(fileName, existingNames)
+	fmt.Fprint(s.Conn, "553 File is being uploaded by another session\r\n")
 }
 
 func writeZipIntegrityFailureDeleteResponse(conn io.Writer) {

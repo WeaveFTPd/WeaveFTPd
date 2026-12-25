@@ -797,6 +797,11 @@ blowfish_keys:
 #  Dupe detection — prevents re-uploading known releases.
 # =============================================================================
 xdupe_enabled: true
+# X-DUPE reply lists only, not upload permissions or the final 553 reply.
+# 0: all names (default), 1: non-empty, 2: non-empty and not uploading.
+xdupe_file_check: 0
+# Case-insensitive filename globs; [] matches all. Example: ["*.rar", "*.r??", "*.zip"]
+xdupe_patterns: []
 xdupe_db_path: "./logs/xdupe.db"
 
 

@@ -523,11 +523,18 @@ func (t *Transfer) SendFile(path string, position int64, expectedPeer string) pr
 		buf = *bufPtr
 	}
 
+	// Only back off at temporary EOF. The receiver owns the idle deadline.
+	followDelay := time.Millisecond
 	for {
 		if reason := t.abortSnapshot(); reason != "" {
 			return t.errorStatus("aborted: " + reason)
 		}
 
+		// Snapshot before reading so a write racing with EOF cannot be missed.
+		var sourceBytes int64
+		if associatedUpload != nil {
+			sourceBytes = associatedUpload.transferred.Load()
+		}
 		var n int64
 		var err error
 		if useSendfile {
@@ -553,6 +560,9 @@ func (t *Transfer) SendFile(path string, position int64, expectedPeer string) pr
 			}
 		}
 
+		if n > 0 {
+			followDelay = time.Millisecond
+		}
 		if time.Since(lastStatus) >= transferStatusTick {
 			t.slave.writeStatusObject(&protocol.AsyncResponseTransferStatus{Status: t.currentStatus(false, "")})
 			lastStatus = time.Now()
@@ -580,7 +590,16 @@ func (t *Transfer) SendFile(path string, position int64, expectedPeer string) pr
 					// and publishes its error/abort; a shorter follower timeout
 					// incorrectly fails valid uploads waiting for their final EOF.
 					associatedUpload = live
-					time.Sleep(transferPollTick)
+					// Poll memory rather than retrying CopyN on an empty file.
+					// Still retry the file itself at the original interval.
+					for waited := time.Duration(0); waited < transferPollTick; {
+						time.Sleep(followDelay)
+						waited += followDelay
+						followDelay = min(2*followDelay, 10*time.Millisecond)
+						if live.transferred.Load() != sourceBytes || live.isFinished() || t.abortSnapshot() != "" {
+							break
+						}
+					}
 					continue
 				}
 				// The upload may have appended its final bytes after our EOF read
