@@ -146,6 +146,12 @@ func New() *Handler {
 					UnixTimePath: "data.0.pretime",
 					NamePath:     "data.0.name",
 				},
+				{
+					Name:         "ngp.re",
+					URL:          "https://ngp.re/api/public/release?name={release}",
+					UnixTimePath: "data.time",
+					NamePath:     "data.name",
+				},
 			},
 		},
 		client: &http.Client{Timeout: 5 * time.Second},

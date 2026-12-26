@@ -80,3 +80,7 @@ api:
       url: "https://api.predb.net/?release={release}"
       unix_time_path: "data.0.pretime"
       name_path: "data.0.name"
+    - name: "ngp.re"
+      url: "https://ngp.re/api/public/release?name={release}"
+      unix_time_path: "data.time"
+      name_path: "data.name"
