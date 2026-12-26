@@ -2,6 +2,8 @@ package pretime
 
 import (
 	"database/sql"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -224,4 +226,34 @@ func openSQLiteForTest(t *testing.T, dbPath string) *sql.DB {
 		t.Fatalf("ping sqlite: %v", err)
 	}
 	return db
+}
+
+func TestLookupAPINgpreAnswer(t *testing.T) {
+	const release = "Some.Movie.2026.German.DL.1080p.WEB.H264-GRP"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("name") != release {
+			_, _ = w.Write([]byte(`{"data": null}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data": {"name": "` + release + `", "source": "scene", "time": 1778234567, "nuke": null}}`))
+	}))
+	defer srv.Close()
+
+	h := New()
+	var ngpre apiProvider
+	for _, p := range h.api.Providers {
+		if p.Name == "ngp.re" {
+			ngpre = p
+		}
+	}
+	ngpre.URL = strings.Replace(ngpre.URL, "https://ngp.re", srv.URL, 1)
+	h.api.Providers = []apiProvider{ngpre}
+
+	ts, name, err := h.lookupAPI(release)
+	if err != nil || ts != 1778234567 || name != "ngp.re" {
+		t.Fatalf("lookupAPI = %d, %q, %v", ts, name, err)
+	}
+	if ts, _, _ := h.lookupAPI("Unknown.Release-GRP"); ts != 0 {
+		t.Fatalf("unknown release got time %d", ts)
+	}
 }
